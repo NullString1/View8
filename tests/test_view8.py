@@ -9,8 +9,13 @@ from Translate.translate_table import get_typeof_value, operands
 from Parser.shared_function_info import GlobalVars, SharedFunctionInfo
 
 
+FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
 class TestView8Header(unittest.TestCase):
     def test_decode_header_legacy_and_modern(self):
+        from Parser.snapshot import parse_header, SnapshotError
+
         # 32 bytes modern header
         modern_data = (
             (0xC0DE0000).to_bytes(4, 'little') +
@@ -27,24 +32,41 @@ class TestView8Header(unittest.TestCase):
         self.assertEqual(h["layout"], "modern")
         self.assertEqual(h["payload_length"], 256)
         self.assertEqual(h["version_hash"], 0x12345678)
+        self.assertEqual(parse_header(modern_data)["layout"], "modern")
+
+        # 24 bytes legacy header
+        legacy_data = (
+            (0xC0DE0100).to_bytes(4, 'little') +
+            (0x11223344).to_bytes(4, 'little') +
+            (50).to_bytes(4, 'little') +
+            (0x22334455).to_bytes(4, 'little') +
+            (64).to_bytes(4, 'little') +
+            (0).to_bytes(4, 'little') +
+            b"\x00" * 64
+        )
+        hl = parse_header(legacy_data)
+        self.assertEqual(hl["layout"], "legacy")
+        self.assertEqual(hl["header_size"], 24)
+        self.assertEqual(hl["payload_length"], 64)
+        with self.assertRaises(SnapshotError):
+            parse_header(b"\x00" * 64)
 
     def test_fixture_headers(self):
-        fixture = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check.jsc"
-        if os.path.exists(fixture):
-            h = read_header_from_file(fixture)
-            self.assertIn(h["layout"], ("modern", "legacy"))
-            self.assertGreater(h["payload_length"], 0)
+        fixture = os.path.join(FIXTURES_DIR, "check.jsc")
+        self.assertTrue(os.path.exists(fixture))
+        h = read_header_from_file(fixture)
+        self.assertIn(h["layout"], ("modern", "legacy"))
+        self.assertGreater(h["payload_length"], 0)
 
     def test_detect_version(self):
         from Parser.header import find_version_info, detect_and_print_version
-        fixture = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check.jsc"
-        if os.path.exists(fixture):
-            h = read_header_from_file(fixture)
-            info = find_version_info(h, online=False)
-            self.assertEqual(info["v8"], "13.6.233.17")
-            self.assertIn("v24", info["node"])
-            self.assertIn("v35", info["electron"])
-            self.assertTrue(detect_and_print_version(fixture, online=False))
+        fixture = os.path.join(FIXTURES_DIR, "check.jsc")
+        h = read_header_from_file(fixture)
+        info = find_version_info(h, online=False)
+        self.assertEqual(info["v8"], "13.6.233.17")
+        self.assertIn("v24", info["node"])
+        self.assertIn("v35", info["electron"])
+        self.assertTrue(detect_and_print_version(fixture, online=False))
 
 
 class TestPoolInfo(unittest.TestCase):
@@ -265,9 +287,7 @@ class TestTranslateTable(unittest.TestCase):
 
 class TestEndToEndDecompilation(unittest.TestCase):
     def test_decompile_fixture_check(self):
-        fixture = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check.jsc"
-        if not os.path.exists(fixture):
-            self.skipTest("check.jsc fixture not found")
+        fixture = os.path.join(FIXTURES_DIR, "check.jsc")
         from Parser.parse_v8cache import find_d8_binary
         if not find_d8_binary():
             self.skipTest("no d8 binary available on PATH")
@@ -356,10 +376,8 @@ Bytecode (size = 91)
         self.assertNotIn("<unknown>", res)
 
     def test_decompile_dump_with_jsc_sqlite_no_node(self):
-        dump_path = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check_dump.txt"
-        jsc_path = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check.jsc"
-        if not (os.path.exists(dump_path) and os.path.exists(jsc_path)):
-            self.skipTest("check fixtures not found")
+        dump_path = os.path.join(FIXTURES_DIR, "check_dump.txt")
+        jsc_path = os.path.join(FIXTURES_DIR, "check.jsc")
         from view8 import decompile_dump
         with open(dump_path, "r", encoding="utf-8") as f:
             dump_text = f.read()
