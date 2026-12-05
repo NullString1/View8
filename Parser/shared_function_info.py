@@ -89,6 +89,7 @@ class SharedFunctionInfo:
         self.code = None
         self.const_pool = None
         self.exception_table = None
+        self.kind = None
         self.visible = True
         self.metadata = None
 
@@ -101,7 +102,14 @@ class SharedFunctionInfo:
         )
 
     def create_function_header(self):
-        return f"function {self.name}({', '.join([f'a{i}' for i in range(int(self.argument_count) - 1)])})"
+        parameters = ', '.join([f'a{i}' for i in range(int(self.argument_count) - 1)])
+        if self.kind == "AsyncFunction":
+            return f"async function {self.name}({parameters})"
+        if self.kind == "GeneratorFunction":
+            return f"function* {self.name}({parameters})"
+        if self.kind == "AsyncGeneratorFunction":
+            return f"async function* {self.name}({parameters})"
+        return f"function {self.name}({parameters})"
 
     def translate_bytecode(self):
         result = translate_bytecode(self.name, self.code, self.exception_table)

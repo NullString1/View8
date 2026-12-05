@@ -11,6 +11,32 @@ def expand_reg_list(reg_rang):
     return ['r' + str(i) for i in range(int(start), int(end) + 1, 1)]
 
 
+def expand_reg_list_spread(reg_rang):
+    regs = expand_reg_list(reg_rang)
+    if len(regs) == 1:
+        return f"...{regs[0]}"
+    return f"{', '.join(regs[:-1])}, ...{regs[-1]}"
+
+
+# https://github.com/v8/v8/blob/main/src/regexp/regexp-flags.h
+def parse_regex_flags(flags_arg) -> str:
+    try:
+        flags_num = int(str(flags_arg).lstrip("#"))
+    except ValueError:
+        return ""
+    mapping = (
+        (0b00000001, "g"),
+        (0b00000010, "i"),
+        (0b00000100, "m"),
+        (0b00001000, "s"),
+        (0b00010000, "u"),
+        (0b00100000, "y"),
+        (0b01000000, "d"),
+        (0b10000000, "v"),
+    )
+    return "".join(ch for bit, ch in mapping if flags_num & bit)
+
+
 def get_typeof_value(typeof_num):
     typeof_dict = {
         "#0": "number",
@@ -127,12 +153,12 @@ operands = {
     "CallUndefinedReceiver0": lambda obj: f"ACCU = {obj.args[0]}()",
     "CallUndefinedReceiver1": lambda obj: f"ACCU = {obj.args[0]}({obj.args[1]})",
     "CallUndefinedReceiver2": lambda obj: f"ACCU = {obj.args[0]}({obj.args[1]}, {obj.args[2]})",
-    "CallWithSpread": lambda obj: f"ACCU = {obj.args[0]}(...{', '.join(expand_reg_list(obj.args[1]))})",
+    "CallWithSpread": lambda obj: f"ACCU = {obj.args[0]}.call({expand_reg_list_spread(obj.args[1])})",
     "CallRuntime": lambda obj: f"ACCU = {obj.args[0][1:-1]}({', '.join(expand_reg_list(obj.args[1]))})",
     "CallJSRuntime": lambda obj: f"ACCU = {obj.args[0][1:-1]}({', '.join(expand_reg_list(obj.args[1]))})",
     "InvokeIntrinsic": lambda obj: invoke_intrinsic(obj.args),
-    "Construct": lambda obj: f"ACCU = {obj.args[0]}({', '.join(expand_reg_list(obj.args[1]))})",
-    "ConstructWithSpread": lambda obj: f"ACCU = {obj.args[0]}(...{', '.join(expand_reg_list(obj.args[1]))}))",
+    "Construct": lambda obj: f"ACCU = new {obj.args[0]}({', '.join(expand_reg_list(obj.args[1]))})",
+    "ConstructWithSpread": lambda obj: f"ACCU = new {obj.args[0]}({expand_reg_list_spread(obj.args[1])})",
     "ConstructForwardAllArgs": lambda obj: f"ACCU = ConstructForwardAllArgs({obj.args[0]}, ACCU)",
     "FindNonDefaultConstructorOrConstruct": find_non_default_constructor_or_construct,
 
@@ -142,9 +168,9 @@ operands = {
 
     "CreateEmptyArrayLiteral": lambda obj: f"ACCU = []",
     "CreateEmptyObjectLiteral": lambda obj: f"ACCU = {'{}'}",
-    "CreateArrayLiteral": lambda obj: f"ACCU = new ConstPool{obj.args[0]}",
-    "CreateObjectLiteral": lambda obj: f"ACCU = new ConstPool{obj.args[0]}",
-    "CreateRegExpLiteral": lambda obj: f"ACCU = \\ConstPool{obj.args[0]}\\",
+    "CreateArrayLiteral": lambda obj: f"ACCU = mutable ConstPool{obj.args[0]}",
+    "CreateObjectLiteral": lambda obj: f"ACCU = mutable ConstPool{obj.args[0]}",
+    "CreateRegExpLiteral": lambda obj: f"ACCU = /ConstPool{obj.args[0]}/{parse_regex_flags(obj.args[2]) if len(obj.args) > 2 else ''}",
     "CreateArrayFromIterable": lambda obj: f"ACCU = Array.from(ACCU)",
     "CreateClosure": lambda obj: f"ACCU = new func ConstPool{obj.args[0]}",
     "CreateRestParameter": lambda obj: "ACCU = ...",
@@ -281,7 +307,7 @@ operands = {
     "TestIn": lambda obj: f"ACCU = {obj.args[0]} in ACCU",
     "TestInstanceOf": lambda obj: f"ACCU = {obj.args[0]} instanceof ACCU",
     "TestReferenceEqual": lambda obj: f"ACCU = {obj.args[0]} === ACCU",
-    "TestUndetectable": lambda obj: f"ACCU = undetectable === ACCU",
+    "TestUndetectable": lambda obj: f"ACCU = (ACCU == null)",
     "TestTypeOf": lambda obj: f"ACCU = (typeof ACCU === '{get_typeof_value(obj.args[0])}')",
     "TestNull": lambda obj: f"ACCU = (ACCU === null)",
     "TestUndefined": lambda obj: f"ACCU = (ACCU === undefined)",
@@ -296,8 +322,8 @@ operands = {
     "ToObject": lambda obj: f"ACCU = ToObject(ACCU)",
     "ToBoolean": lambda obj: f"ACCU = Boolean(ACCU)",
     "ToName": lambda obj: f"ACCU = ToName(ACCU)",
-    "ToBooleanLogicalNot": lambda obj: f"ACCU = !Boolean(ACCU)",
-    "CloneObject": lambda obj: f"ACCU = CloneObject({obj.args[0]})",
+    "ToBooleanLogicalNot": lambda obj: f"ACCU = !(ACCU)",
+    "CloneObject": lambda obj: f"ACCU = {{ ...{obj.args[0]} }}",
 
     #######################
     # Arithmetic operands #
@@ -359,8 +385,8 @@ operands = {
     "TypeOf": lambda obj: f"ACCU = typeof ACCU",
     "GetIterator": lambda obj: f"ACCU = GetIterator({obj.args[0]})",
     "GetSuperConstructor": lambda obj: f"{obj.args[0]} = super",
-    "DeletePropertySloppy": lambda obj: f"delete ACCU[{obj.args[0]}]",
-    "DeletePropertyStrict": lambda obj: f"delete ACCU[{obj.args[0]}]",
+    "DeletePropertySloppy": lambda obj: f"delete {obj.args[0]}[ACCU]",
+    "DeletePropertyStrict": lambda obj: f"delete {obj.args[0]}[ACCU]",
 
     ###################
     # ignore operands #

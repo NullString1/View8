@@ -165,6 +165,12 @@ def parse_const_line(lines, func_name: str):
 
     if not address:
         return var_idx, clean_pool_value(value)
+    if value == "<null>":
+        return var_idx, "null"
+    if value.startswith("<BigInt"):
+        bm = re.match(r"^<BigInt\s+([^>]+)>$", value)
+        if bm:
+            return var_idx, f"{bm.group(1).strip()}n"
     if value.startswith("<String"):
         return var_idx, clean_pool_value(value)
     if value.startswith("<SharedFunctionInfo"):
@@ -316,6 +322,10 @@ def parse_shared_function_info(lines, name: str = "", declarer=None) -> str:
             sfi.exception_table = parse_handler_table(line, lines)
         elif "@    0 : " in line or re.match(r"^[^@]*@\s*0\s*:\s*", line):
             sfi.code = parse_bytecode(line, lines)
+        elif "- kind:" in line:
+            km = re.search(r"- kind:\s*(\S+)", line)
+            if km:
+                sfi.kind = km.group(1).strip()
         elif "- name:" in line:
             nm = re.search(r"- name:\s*<String\[\d+\]:\s*#([^>]*)>", line)
             if nm and nm.group(1).strip():

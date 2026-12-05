@@ -160,6 +160,64 @@ class TestTranslateTable(unittest.TestCase):
         self.assertEqual(parsed.v8_opcode, "69 f9 f6 06")
         self.assertEqual(parsed.v8_instruction, "CallUndefinedReceiver1 r0, r3, [6]")
 
+    def test_j4k0xb_translation_fixes(self):
+        class _Op:
+            def __init__(self, op, args=None):
+                self.operator = op
+                self.args = args or []
+
+        self.assertEqual(
+            operands["Construct"](_Op("Construct", ["r0", "r1-r2"])),
+            "ACCU = new r0(r1, r2)",
+        )
+        self.assertEqual(
+            operands["ConstructWithSpread"](_Op("ConstructWithSpread", ["r0", "r1-r3"])),
+            "ACCU = new r0(r1, r2, ...r3)",
+        )
+        self.assertEqual(
+            operands["CallWithSpread"](_Op("CallWithSpread", ["r0", "r1-r3"])),
+            "ACCU = r0.call(r1, r2, ...r3)",
+        )
+        self.assertEqual(
+            operands["CreateRegExpLiteral"](_Op("CreateRegExpLiteral", ["[0]", "[1]", "#3"])),
+            "ACCU = /ConstPool[0]/gi",
+        )
+        self.assertEqual(
+            operands["DeletePropertySloppy"](_Op("DeletePropertySloppy", ["r0"])),
+            "delete r0[ACCU]",
+        )
+        self.assertEqual(
+            operands["DeletePropertyStrict"](_Op("DeletePropertyStrict", ["r0"])),
+            "delete r0[ACCU]",
+        )
+        self.assertEqual(
+            operands["CloneObject"](_Op("CloneObject", ["r0"])),
+            "ACCU = { ...r0 }",
+        )
+        self.assertEqual(
+            operands["ToBooleanLogicalNot"](_Op("ToBooleanLogicalNot")),
+            "ACCU = !(ACCU)",
+        )
+        self.assertEqual(
+            operands["TestUndetectable"](_Op("TestUndetectable")),
+            "ACCU = (ACCU == null)",
+        )
+
+    def test_function_kinds_and_bigint(self):
+        sfi = SharedFunctionInfo()
+        sfi.name = "fn"
+        sfi.argument_count = 2
+        sfi.kind = "AsyncFunction"
+        self.assertEqual(sfi.create_function_header(), "async function fn(a0)")
+        sfi.kind = "GeneratorFunction"
+        self.assertEqual(sfi.create_function_header(), "function* fn(a0)")
+        sfi.kind = "AsyncGeneratorFunction"
+        self.assertEqual(sfi.create_function_header(), "async function* fn(a0)")
+
+        from Parser.sfi_file_parser import parse_const_line
+        idx, val = parse_const_line(iter(["0: 0x1234 <BigInt 9007199254740993>"]), "fn")
+        self.assertEqual((idx, val), (1, "9007199254740993n"))
+
 
 class TestEndToEndDecompilation(unittest.TestCase):
     def test_decompile_fixture_check(self):
