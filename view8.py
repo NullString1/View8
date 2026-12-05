@@ -82,6 +82,7 @@ def decompile_dump(
     pool_overrides: Optional[Dict[str, list]] = None,
     scope: bool = True,
     normalize: bool = False,
+    nested: bool = False,
     verbosity: int = 0,
 ) -> str:
     """Decompile disassembled bytecode dump text into JavaScript code.
@@ -92,6 +93,7 @@ def decompile_dump(
         pool_overrides: Optional dict mapping function names or addresses to resolved pools.
         scope: Propagate outer context/scope slot values.
         normalize: Rebase function names to deterministic static addresses.
+        nested: Inline child closures inside their declaring/referencing parent functions.
         verbosity: Verbosity level (0-3).
     Returns:
         Decompiled JavaScript code string.
@@ -114,6 +116,10 @@ def decompile_dump(
 
     if scope:
         propagate_global_scope(all_func, verbosity)
+
+    if nested:
+        from Parser.shared_function_info import export_nested_functions
+        return export_nested_functions(all_func, export_decompiled=True)
 
     chunks = []
     for fn in list(all_func)[::-1]:
@@ -192,6 +198,8 @@ def main():
     parser.add_argument('--show_all', help="Should show lines marked as hidden (in function display mode)", default=False, required=False, action='store_true')
     parser.add_argument('--verbosity', '-v', help="Verbosity level (0-3)", default=0, type=int, required=False)
     parser.add_argument('--jsc', help="Path to .jsc file for constant pool resolution.", default=None)
+    parser.add_argument('--nested', action='store_true',
+                        help="Export child functions nested inside their parent functions.")
     parser.add_argument('--detect-version', '--detect_version', '-V', dest='detect_version', action='store_true',
                         help="Detect V8, Node.js, and Electron version from input JSC file and exit.")
     args = parser.parse_args()
@@ -318,7 +326,22 @@ def main():
             print(f"Error: could not build tree from root '{tree_root}'.")
             return
 
-        if args.out:
+        if args.nested:
+            from Parser.shared_function_info import export_nested_functions
+            nested_out = export_nested_functions(
+                all_func,
+                export_v8code=export_v8,
+                export_translated=export_translated,
+                export_decompiled=export_decompiled,
+            )
+            if args.out:
+                print(f"Exporting nested output to file {args.out}")
+                with open(args.out, 'w', encoding="utf-8") as f:
+                    f.write(nested_out)
+                    f.write("\n")
+            else:
+                print(nested_out)
+        elif args.out:
             inline_depth = args.inline_depth
             include_branch_roots = False
 

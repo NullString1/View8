@@ -233,6 +233,61 @@ FunctionsBlob = Union[Dict[str, "SharedFunctionInfo"], List["SharedFunctionInfo"
 
 # Helper function for serializing multiple functions
 
+def export_nested_functions(
+    all_functions: dict,
+    export_v8code=False,
+    export_translated=False,
+    export_decompiled=True,
+) -> str:
+    """Export decompiled functions with child closures inlined inside their parents."""
+    visible_names = [fn for fn in list(all_functions)[::-1] if all_functions[fn].visible]
+
+    # Identify child functions referenced inside another visible function's body
+    parent_of = {}
+    for parent_name in visible_names:
+        parent_sfi = all_functions[parent_name]
+        if not parent_sfi.code:
+            continue
+        for line in parent_sfi.code:
+            if not (line.visible and line.decompiled):
+                continue
+            for cand in visible_names:
+                if cand != parent_name and cand not in parent_of and cand in line.decompiled:
+                    parent_of[cand] = parent_name
+
+    emitted = set()
+
+    def _render(fn_name: str, indent_prefix: str = "") -> str:
+        if fn_name in emitted:
+            return ""
+        emitted.add(fn_name)
+        sfi = all_functions[fn_name]
+        raw = sfi.export(
+            export_v8code=export_v8code,
+            export_translated=export_translated,
+            export_decompiled=export_decompiled,
+        )
+        out_lines = []
+        for raw_line in raw.splitlines():
+            for child_name, p_name in parent_of.items():
+                if p_name == fn_name and child_name not in emitted and child_name in raw_line:
+                    leading_tabs = raw_line[:len(raw_line) - len(raw_line.lstrip("\t"))]
+                    child_block = _render(child_name, indent_prefix + leading_tabs)
+                    if child_block:
+                        out_lines.append(child_block)
+            out_lines.append(f"{indent_prefix}{raw_line}" if raw_line else "")
+        return "\n".join(out_lines)
+
+    chunks = []
+    roots = [fn for fn in visible_names if fn not in parent_of]
+    for fn in roots + visible_names:
+        if fn not in emitted:
+            block = _render(fn)
+            if block:
+                chunks.append(block)
+    return "\n\n".join(chunks)
+
+
 def save_functions_to_file(functions: FunctionsBlob, filename: str):
     """Save decompiled output to a pickle file.
 
