@@ -378,6 +378,10 @@ def enrich_functions_from_jsc(
                         idx, val = item
                         while len(new_pool) <= idx:
                             new_pool.append("<unknown>")
+                        # If the existing entry is already an SFI function identifier (starts with "func_"),
+                        # preserve it so closure context propagation functions correctly.
+                        if idx < len(sfi.const_pool) and isinstance(sfi.const_pool[idx], str) and sfi.const_pool[idx].startswith("func_"):
+                            continue
                         new_pool[idx] = clean_pool_value(str(val))
                     elif isinstance(item, str):
                         new_pool.append(clean_pool_value(item))

@@ -170,11 +170,28 @@ def parse_const_line(lines, func_name: str):
     if value.startswith("<SharedFunctionInfo"):
         sfi_match = re.search(r"<SharedFunctionInfo\s*([^>]*)>", value)
         sfi_name = sfi_match.group(1).strip() if sfi_match else ""
-        return var_idx, parse_shared_function_info(lines, sfi_name, func_name)
+        addr = address.strip() if address else ""
+        func_ref = f"func_{sfi_name}_{addr}" if addr else (f"func_{sfi_name}" if sfi_name else "func_unknown")
+        next_line = next(lines)
+        if next_line is not None:
+            set_repeat_line_flag(True)
+            if next_line.startswith("Start SharedFunctionInfo") or (next_line.startswith("0x") and "[SharedFunctionInfo]" in next_line):
+                return var_idx, parse_shared_function_info(lines, sfi_name, func_name)
+        return var_idx, func_ref
     if value.startswith("<ArrayBoilerplateDescription") or value.startswith("<FixedArray"):
-        return var_idx, parse_array(lines, func_name)
+        next_line = next(lines)
+        if next_line is not None:
+            set_repeat_line_flag(True)
+            if "Start " in next_line:
+                return var_idx, parse_array(lines, func_name)
+        return var_idx, "[]"
     if value.startswith("<ObjectBoilerplateDescription"):
-        return var_idx, parse_object(lines, func_name)
+        next_line = next(lines)
+        if next_line is not None:
+            set_repeat_line_flag(True)
+            if "Start " in next_line:
+                return var_idx, parse_object(lines, func_name)
+        return var_idx, "{}"
     if value.startswith("<Odd Oddball") or value.startswith("<Oddball:"):
         return var_idx, clean_pool_value(value)
     # V8 13 prints internal Oddball sentinels directly instead of as
@@ -285,6 +302,10 @@ def parse_shared_function_info(lines, name: str = "", declarer=None) -> str:
         if line is None or line == "End SharedFunctionInfo":
             break
 
+        if (line.startswith("Start SharedFunctionInfo") or "[SharedFunctionInfo]" in line) and (address or sfi.code):
+            set_repeat_line_flag(True)
+            break
+
         if "Parameter count" in line or "parameter_count:" in line:
             sfi.argument_count = parse_parameter_count(line)
         elif "Register count" in line or "register_count:" in line:
@@ -339,10 +360,9 @@ def parse_file(file: str = "test.txt") -> Dict[str, SharedFunctionInfo]:
         line = next(lines)
         if line is None:
             break
-        if line == "Start SharedFunctionInfo" or "SharedFunctionInfo" in line or "[BytecodeArray]" in line:
+        if line.startswith("Start SharedFunctionInfo") or "[SharedFunctionInfo]" in line or "[BytecodeArray]" in line:
             set_repeat_line_flag(True)
             parse_shared_function_info(lines, "start")
-            break
 
     return all_functions
 

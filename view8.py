@@ -57,6 +57,8 @@ def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None):
 
 
 def decompile(all_functions):
+    from Simplify.function_context_stack import function_context_stack
+    function_context_stack.reset()
     global_vars = GlobalVars()
     print(f"Decompiling {len(all_functions)} functions.")
     for name in list(all_functions)[::-1]:
