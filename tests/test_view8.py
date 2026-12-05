@@ -60,13 +60,18 @@ class TestPoolInfo(unittest.TestCase):
         self.assertEqual(clean_pool_value("<Odd Oddball: true>"), "true")
         self.assertEqual(clean_pool_value("<Odd Oddball: false>"), "false")
 
-    def test_sqlite_tables_db_lookup(self):
+    def test_json_tables_lookup(self):
         from Parser.tables_db import load_root_tables, load_ro_heap_strings
-        roots, contents = load_root_tables("13.6.233.17")
+        # Node 24 / V8 13.6.233.17
+        roots, contents = load_root_tables("13.6.233.17", ro_snapshot_checksum=0x4BE86E94)
         self.assertIn("18", roots)
         self.assertEqual(contents.get("console_string"), "console")
+        self.assertEqual(contents.get("empty_string"), "")
         ro = load_ro_heap_strings(0x4BE86E94)
         self.assertEqual(ro.get(("0", "61616")), "log")
+        # Node 26 / V8 14.6.202.34 & Node 27 / V8 15.6.75.60 prepopulated tables
+        self.assertGreater(len(load_ro_heap_strings(0xE23C464C)), 800)
+        self.assertGreater(len(load_ro_heap_strings(0x7EE35675)), 800)
         # Unknown version must not silently return V8 13.6 roots
         self.assertEqual(load_root_tables("99.99.99"), ({}, {}))
 

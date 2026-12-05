@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Offline generator for Parser/v8_tables.db.
+"""Offline generator for per-checksum V8 lookup tables in Parser/tables/.
 
-Populates:
-1. Root tables from JSON (e.g. Parser/root_tables.json).
-2. Read-Only Heap string tables safely from an official Node.js binary by
-   running ``node --trace-deserialization -e ""`` (no untrusted .jsc input).
+Safely extracts BOTH:
+  - ``roots`` (RootIndex -> root name)
+  - ``ro_heap_strings`` ((chunk, offset) -> string literal)
+from any official Node.js binary by running ``node --trace-deserialization -e ""``
+(never loads or executes any untrusted .jsc file).
 """
 
 import argparse
@@ -19,36 +20,16 @@ REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from Parser.tables_db import init_db, get_db_path  # noqa: E402
+from Parser.tables_db import get_tables_dir  # noqa: E402
 
 _RRO = re.compile(
     r"ReadOnlyHeapRef \[(\d+),\s*(\d+)\]\s*:\s*\S+\s+<String\[(\d+)\]:\s*#(.*)>$"
 )
+_RROOT = re.compile(r"RootArray(?:Constants)? \[(\d+)\]\s*:\s*(\S+)")
 
 
-def import_root_json(conn, json_path: str) -> int:
-    with open(json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    total = 0
-    for version, entry in data.items():
-        v8_ver = entry.get("version") or version
-        roots = entry.get("roots", {})
-        contents = entry.get("strings") or entry.get("contents") or {}
-        rows = [
-            (v8_ver, int(idx), name, contents.get(name))
-            for idx, name in roots.items()
-        ]
-        conn.executemany(
-            "INSERT OR REPLACE INTO roots (v8_version, root_index, name, content) VALUES (?, ?, ?, ?)",
-            rows,
-        )
-        total += len(rows)
-    conn.commit()
-    return total
-
-
-def extract_ro_heap_from_node(conn, node_bin: str, electron_version: str = "") -> dict:
-    """Safely extract version_hash, ro_snapshot_checksum, and RO heap strings from a Node.js binary."""
+def extract_from_node(node_bin: str, tables_dir: str, electron_version: str = "") -> dict:
+    """Extract metadata, roots, and RO heap strings from an official Node.js binary."""
     meta_js = (
         "const vm = require('vm');"
         "const d = new vm.Script('1').createCachedData();"
@@ -74,62 +55,64 @@ def extract_ro_heap_from_node(conn, node_bin: str, electron_version: str = "") -
         timeout=60,
     )
     combined = (trace_proc.stdout or "") + "\n" + (trace_proc.stderr or "")
-    strings = {}
-    for line in combined.splitlines():
-        m = _RRO.search(line)
-        if not m:
-            continue
-        chunk, off, length_str, content = m.groups()
-        # Handle trailing chars or exact length match
-        if len(content) != int(length_str):
-            continue
-        strings[(int(chunk), int(off))] = content
 
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO versions
-            (v8_version, version_hash, ro_snapshot_checksum, node_version, electron_version, layout)
-        VALUES (?, ?, ?, ?, ?, 'modern')
-        """,
-        (v8_base, ver_hash, ro_chk, meta["node"], electron_version or None),
-    )
-    conn.executemany(
-        """
-        INSERT OR REPLACE INTO ro_heap_strings
-            (ro_snapshot_checksum, chunk, offset, value)
-        VALUES (?, ?, ?, ?)
-        """,
-        [(ro_chk, chunk, off, val) for (chunk, off), val in strings.items()],
-    )
-    conn.commit()
+    roots = {}
+    ro_strings = {}
+    for line in combined.splitlines():
+        rm = _RROOT.search(line)
+        if rm:
+            roots[int(rm.group(1))] = rm.group(2)
+            continue
+        m = _RRO.search(line)
+        if m:
+            chunk, off, length_str, content = m.groups()
+            if len(content) == int(length_str):
+                ro_strings[(int(chunk), int(off))] = content
+
+    if not roots and not ro_strings:
+        raise RuntimeError(
+            f"{node_bin} ({meta['node']} / V8 {v8_base}) did not emit "
+            "--trace-deserialization output (flag may be disabled in this build)"
+        )
+
+    os.makedirs(tables_dir, exist_ok=True)
+    out_path = os.path.join(tables_dir, f"0x{ro_chk:08x}.json")
+    payload = {
+        "v8_version": v8_base,
+        "node_version": meta["node"],
+        "electron_version": electron_version or None,
+        "version_hash": f"0x{ver_hash:08x}",
+        "ro_snapshot_checksum": f"0x{ro_chk:08x}",
+        "layout": "modern",
+        "roots": {str(k): roots[k] for k in sorted(roots)},
+        "ro_heap_strings": {
+            f"{c},{o}": ro_strings[(c, o)] for (c, o) in sorted(ro_strings)
+        },
+    }
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=1)
+        f.write("\n")
+
     return {
+        "file": out_path,
         "v8_version": v8_base,
         "node_version": meta["node"],
         "version_hash": f"0x{ver_hash:08x}",
         "ro_snapshot_checksum": f"0x{ro_chk:08x}",
-        "ro_heap_strings": len(strings),
+        "roots": len(roots),
+        "ro_heap_strings": len(ro_strings),
     }
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build/update Parser/v8_tables.db")
-    parser.add_argument("--db", default=get_db_path(), help="Path to SQLite DB")
-    parser.add_argument("--import-roots-json", help="Import root_tables.json into DB")
-    parser.add_argument("--from-node", help="Path to official node binary to extract RO heap strings")
+    parser = argparse.ArgumentParser(description="Generate per-checksum JSON tables in Parser/tables/")
+    parser.add_argument("--tables-dir", default=get_tables_dir(), help="Output tables directory")
+    parser.add_argument("--from-node", required=True, help="Path to official node binary")
     parser.add_argument("--electron-version", default="", help="Optional Electron version note")
     args = parser.parse_args()
 
-    conn = init_db(args.db)
-    try:
-        if args.import_roots_json:
-            n = import_root_json(conn, args.import_roots_json)
-            print(f"Imported {n} root entries from {args.import_roots_json}")
-        if args.from_node:
-            info = extract_ro_heap_from_node(conn, args.from_node, args.electron_version)
-            print(f"Extracted RO heap table: {json.dumps(info)}")
-        conn.execute("VACUUM")
-    finally:
-        conn.close()
+    info = extract_from_node(args.from_node, args.tables_dir, args.electron_version)
+    print(json.dumps(info))
 
 
 if __name__ == "__main__":

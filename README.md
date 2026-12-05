@@ -80,10 +80,11 @@ function func_check_0x1338ca92fa49(a0)
    - Removed Windows-only `VersionDetector.exe` requirement; works seamlessly across Linux, macOS, and Windows.
    - Cross-platform disassembler options: `--d8` and `--d8-dir` with automatic PATH / directory scanning.
 
-2. **Offline SQLite Constant Pool & Read-Only Heap Enrichment**:
-   - Automatically resolves `<unknown>` pool slots using pure-Python V8 snapshot walking (`Parser/snapshot.py`) and an indexed SQLite lookup DB (`Parser/v8_tables.db`, `Parser/tables_db.py`) keyed by `v8_version` and `ro_snapshot_checksum`.
+2. **Offline Per-Checksum Constant Pool & Read-Only Heap Enrichment**:
+   - Automatically resolves `<unknown>` pool slots using pure-Python V8 snapshot walking (`Parser/snapshot.py`) and per-checksum JSON lookup tables (`Parser/tables/0x<ro_checksum>.json`, `Parser/tables/root_strings.json`, `Parser/tables_db.py`).
+   - Prepopulated for **Node 24 (V8 13.6)**, **Node 26 (V8 14.6)**, and **Node 27 (V8 15.6)**.
    - Resolves runtime globals (`console`, `process`, `Math`), Read-Only Heap strings (`log`, `length`), inline strings, Smis, and oddballs (`undefined`, `null`, `true`, `false`) **completely offline with zero Node.js execution**.
-   - Includes `scripts/update_v8_db.py` to populate new V8/Node.js releases safely offline via `node --trace-deserialization -e ""`.
+   - Includes `scripts/update_v8_db.py` to generate new per-checksum JSON tables safely offline via `node --trace-deserialization -e ""`.
 
 3. **Accurate SFI Function Name Resolution**:
    - Resolves actual function names from `[SharedFunctionInfo]` metadata and string pools (e.g. `check`, `alpha`, `beta`) rather than generic `func_unknown_<address>`.

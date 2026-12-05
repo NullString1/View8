@@ -82,8 +82,8 @@ def _content_slots(rb, pool: dict) -> list:
     return ops
 
 
-def describe_pool(rb, pool: dict, version: Optional[str]) -> list:
-    roots, contents = load_tables(version)
+def describe_pool(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: Optional[int] = None) -> list:
+    roots, contents = load_root_tables(version, ro_snapshot_checksum=ro_snapshot_checksum)
     hot_ids = None
     slots: list = []
     for ev in _content_slots(rb, pool):
@@ -344,7 +344,7 @@ def enrich_functions_from_jsc(
             pool_obj = rb.pool_of_bc(bc_obj)
             if not pool_obj:
                 continue
-            entries = describe_pool(rb, pool_obj, resolved_version)
+            entries = describe_pool(rb, pool_obj, resolved_version, ro_snapshot_checksum=ro_chk)
             for idx, desc in entries:
                 if idx < len(sfi.const_pool) and isinstance(sfi.const_pool[idx], str) and sfi.const_pool[idx].strip() == "<unknown>":
                     if desc is None:
