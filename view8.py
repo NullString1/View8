@@ -41,18 +41,20 @@ from typing import Optional, Union, Dict
 def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None, d8_dir=None):
     out_name = 'disasm.tmp'
     view8_dir = os.path.dirname(os.path.abspath(__file__))
-    
+    used_bin = disassembler
+
     if input_is_disassembled:
         out_name = in_file
     else:
         # Disassemble the file
-        parse_v8cache_file(in_file, out_name, view8_dir, disassembler, d8_dir=d8_dir)
-    
+        used_bin = parse_v8cache_file(in_file, out_name, view8_dir, disassembler, d8_dir=d8_dir)
+
     all_functions = parse_disassembled_file(out_name)
     actual_jsc = in_file if not input_is_disassembled else jsc_path
     if actual_jsc:
         from Parser.poolinfo import enrich_functions_from_jsc
-        enrich_functions_from_jsc(all_functions, actual_jsc)
+        used_d8 = used_bin if (used_bin and "d8" in os.path.basename(used_bin).lower()) else None
+        enrich_functions_from_jsc(all_functions, actual_jsc, d8_path=used_d8)
     return all_functions
 
 

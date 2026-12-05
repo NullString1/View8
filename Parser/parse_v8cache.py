@@ -112,6 +112,7 @@ def parse_v8cache_file(
     print(f"Executing disassembler binary: {binary_path}.")
     run_disassembler_binary(binary_path, file_name, out_name)
     print(f"Disassembly completed successfully.")
+    return binary_path
 
 
 def parse_disassembled_file(out_name: str):

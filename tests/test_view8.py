@@ -75,6 +75,46 @@ class TestPoolInfo(unittest.TestCase):
         # Unknown version must not silently return V8 13.6 roots
         self.assertEqual(load_root_tables("99.99.99"), ({}, {}))
 
+    def test_d8_auto_dump_and_graceful_fallback(self):
+        import stat
+        import tempfile
+        from Parser.tables_db import (
+            clear_caches,
+            extract_and_cache_from_d8,
+            load_ro_heap_strings,
+            load_root_tables,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Mock d8 that supports --trace-deserialization
+            good_d8 = os.path.join(tmp, "d8-good")
+            with open(good_d8, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/sh\n"
+                    "echo '52  RootArrayConstants [18] : internalized_one_byte_string_map'\n"
+                    "echo '07  RootArray [171] : console_string'\n"
+                    "echo '05 ReadOnlyHeapRef [0, 61616] : 0x1234 <String[3]: #log>'\n"
+                )
+            os.chmod(good_d8, os.stat(good_d8).st_mode | stat.S_IXUSR)
+
+            cache_dir = os.path.join(tmp, "cache")
+            ok = extract_and_cache_from_d8(good_d8, 0x12345678, v8_version="13.9.0.0", cache_dir=cache_dir)
+            self.assertTrue(ok)
+            roots, contents = load_root_tables(ro_snapshot_checksum=0x12345678, tables_dir=cache_dir)
+            self.assertEqual(roots.get("18"), "internalized_one_byte_string_map")
+            self.assertEqual(contents.get("console_string"), "console")
+            ro = load_ro_heap_strings(0x12345678, tables_dir=cache_dir)
+            self.assertEqual(ro.get(("0", "61616")), "log")
+
+            # 2. Mock older d8 that rejects --trace-deserialization
+            old_d8 = os.path.join(tmp, "d8-old")
+            with open(old_d8, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\necho 'unrecognized flag --trace-deserialization' >&2\nexit 1\n")
+            os.chmod(old_d8, os.stat(old_d8).st_mode | stat.S_IXUSR)
+
+            self.assertFalse(extract_and_cache_from_d8(old_d8, 0x87654321, cache_dir=cache_dir))
+            clear_caches()
+
     def test_header_magic_validation(self):
         with self.assertRaises(ValueError):
             decode_header(b"\x00" * 64)

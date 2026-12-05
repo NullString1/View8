@@ -8,6 +8,7 @@ from typing import Dict, Optional, Tuple, Union
 
 from Parser.header import decode_header, find_version_info
 from Parser.tables_db import (
+    extract_and_cache_from_d8,
     load_ro_heap_strings,
     load_root_tables,
     lookup_version_by_ro_checksum,
@@ -229,13 +230,18 @@ def clean_pool_value(raw_str: str) -> str:
     return raw_str
 
 
-def _resolve_jsc_version(jsc_bytes: bytes, explicit_version: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
-    """Determine (v8_version, ro_snapshot_checksum) from a .jsc header + SQLite DB."""
+def _resolve_jsc_version(
+    jsc_bytes: bytes,
+    explicit_version: Optional[str],
+) -> Tuple[Optional[str], Optional[int], Optional[int]]:
+    """Determine (v8_version, ro_snapshot_checksum, version_hash) from a .jsc header."""
     ro_chk = None
+    ver_hash = None
     detected_version = explicit_version
     try:
         hdr = decode_header(jsc_bytes)
         ro_chk = hdr.get("ro_snapshot_checksum")
+        ver_hash = hdr.get("version_hash")
         if not detected_version:
             if ro_chk is not None:
                 db_hit = lookup_version_by_ro_checksum(ro_chk)
@@ -247,7 +253,7 @@ def _resolve_jsc_version(jsc_bytes: bytes, explicit_version: Optional[str]) -> T
                     detected_version = info["v8"]
     except ValueError:
         pass
-    return detected_version, ro_chk
+    return detected_version, ro_chk, ver_hash
 
 
 def enrich_functions_from_jsc(
@@ -255,6 +261,7 @@ def enrich_functions_from_jsc(
     jsc_source: Optional[Union[str, bytes]] = None,
     version: Optional[str] = None,
     pool_overrides: Optional[Dict[str, list]] = None,
+    d8_path: Optional[str] = None,
 ) -> None:
     """Enrich `<unknown>` constant pool entries in all_functions from pool_overrides or .jsc."""
     if pool_overrides:
@@ -306,7 +313,16 @@ def enrich_functions_from_jsc(
     else:
         return
 
-    resolved_version, ro_chk = _resolve_jsc_version(jsc_bytes, version)
+    resolved_version, ro_chk, ver_hash = _resolve_jsc_version(jsc_bytes, version)
+    # On a table cache miss, best-effort extract roots + RO heap strings from the
+    # passed-in d8 binary (never touching the untrusted .jsc) and cache under ~/.cache/view8/tables/.
+    if ro_chk is not None and lookup_version_by_ro_checksum(ro_chk) is None and d8_path:
+        extract_and_cache_from_d8(
+            d8_path,
+            ro_chk,
+            v8_version=resolved_version,
+            version_hash=ver_hash,
+        )
     ro_strings = load_ro_heap_strings(ro_chk)
 
     try:

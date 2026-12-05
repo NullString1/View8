@@ -7,15 +7,34 @@ Stores one small, git-diffable JSON file per ``ro_snapshot_checksum`` in
 
 import json
 import os
+import re
+import subprocess
 from typing import Dict, Optional, Tuple
 
 _TABLES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tables")
 _ROOT_STRINGS_CACHE: Optional[Dict[str, str]] = None
 _FILE_CACHE: Dict[str, dict] = {}
 
+_RRO = re.compile(
+    r"ReadOnlyHeapRef \[(\d+),\s*(\d+)\]\s*:\s*\S+\s+<String\[(\d+)\]:\s*#(.*)>$"
+)
+_RROOT = re.compile(r"RootArray(?:Constants)? \[(\d+)\]\s*:\s*(\S+)")
+
 
 def get_tables_dir() -> str:
     return _TABLES_DIR
+
+
+def get_user_cache_dir() -> str:
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = xdg if xdg else os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "view8", "tables")
+
+
+def _search_dirs(tables_dir: Optional[str] = None) -> Tuple[str, ...]:
+    if tables_dir is not None:
+        return (tables_dir,)
+    return (_TABLES_DIR, get_user_cache_dir())
 
 
 def _load_root_strings(tables_dir: Optional[str] = None) -> Dict[str, str]:
@@ -37,21 +56,22 @@ def _load_root_strings(tables_dir: Optional[str] = None) -> Dict[str, str]:
 
 
 def _load_checksum_file(ro_checksum: int, tables_dir: Optional[str] = None) -> Optional[dict]:
-    tdir = tables_dir or _TABLES_DIR
     key = f"0x{ro_checksum & 0xFFFFFFFF:08x}"
-    cache_key = f"{tdir}:{key}"
-    if cache_key in _FILE_CACHE:
-        return _FILE_CACHE[cache_key]
-    path = os.path.join(tdir, f"{key}.json")
-    if not os.path.isfile(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return None
-    _FILE_CACHE[cache_key] = data
-    return data
+    for tdir in _search_dirs(tables_dir):
+        cache_key = f"{tdir}:{key}"
+        if cache_key in _FILE_CACHE:
+            return _FILE_CACHE[cache_key]
+        path = os.path.join(tdir, f"{key}.json")
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        _FILE_CACHE[cache_key] = data
+        return data
+    return None
 
 
 def _build_root_contents(roots: Dict[str, str], tables_dir: Optional[str] = None) -> Dict[str, str]:
@@ -141,6 +161,86 @@ def load_ro_heap_strings(
             chunk, off = k.split(",", 1)
             out[(chunk.strip(), off.strip())] = val
     return out
+
+
+def extract_and_cache_from_d8(
+    d8_path: str,
+    ro_snapshot_checksum: int,
+    v8_version: Optional[str] = None,
+    version_hash: Optional[int] = None,
+    cache_dir: Optional[str] = None,
+    timeout: int = 30,
+) -> bool:
+    """Best-effort extraction of roots and RO heap strings from a d8 binary.
+
+    Runs ``d8 --trace-deserialization -e ""`` (never touching any untrusted
+    ``.jsc`` file) and caches the resulting table under ``cache_dir``
+    (default ``~/.cache/view8/tables/0x<ro_checksum>.json``). Returns ``True``
+    if a table was written, or ``False`` cleanly if the d8 build does not
+    support ``--trace-deserialization``.
+    """
+    if not d8_path or not os.path.isfile(d8_path):
+        return False
+
+    real_bin = os.path.realpath(os.path.abspath(d8_path))
+    try:
+        proc = subprocess.run(
+            [real_bin, "--trace-deserialization", "-e", ""],
+            cwd=os.path.dirname(real_bin),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+    if proc.returncode != 0:
+        return False
+
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    roots: Dict[int, str] = {}
+    ro_strings: Dict[Tuple[int, int], str] = {}
+    for line in combined.splitlines():
+        rm = _RROOT.search(line)
+        if rm:
+            roots[int(rm.group(1))] = rm.group(2)
+            continue
+        m = _RRO.search(line)
+        if m:
+            chunk, off, length_str, content = m.groups()
+            if len(content) == int(length_str):
+                ro_strings[(int(chunk), int(off))] = content
+
+    if not roots and not ro_strings:
+        return False
+
+    ro_hex = f"0x{ro_snapshot_checksum & 0xFFFFFFFF:08x}"
+    out_dir = cache_dir or get_user_cache_dir()
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, f"{ro_hex}.json")
+        tmp_path = f"{out_path}.tmp.{os.getpid()}"
+        payload = {
+            "v8_version": v8_version or "Unknown",
+            "node_version": None,
+            "electron_version": None,
+            "version_hash": f"0x{version_hash & 0xFFFFFFFF:08x}" if isinstance(version_hash, int) else None,
+            "ro_snapshot_checksum": ro_hex,
+            "layout": "modern",
+            "roots": {str(k): roots[k] for k in sorted(roots)},
+            "ro_heap_strings": {
+                f"{c},{o}": ro_strings[(c, o)] for (c, o) in sorted(ro_strings)
+            },
+        }
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=1)
+            f.write("\n")
+        os.replace(tmp_path, out_path)
+    except OSError:
+        return False
+
+    _FILE_CACHE[f"{out_dir}:{ro_hex}"] = payload
+    return True
 
 
 def clear_caches() -> None:
