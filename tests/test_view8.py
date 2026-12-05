@@ -438,6 +438,49 @@ Bytecode (size = 91)
         self.assertNotIn("Scope[1][2]", res)
         self.assertNotIn("Scope[1][3]", res)
 
+    def test_nested_export_inlines_child_functions(self):
+        dump_path = os.path.join(FIXTURES_DIR, "check_dump.txt")
+        jsc_path = os.path.join(FIXTURES_DIR, "check.jsc")
+        from view8 import decompile_dump
+        with open(dump_path, "r", encoding="utf-8") as f:
+            dump_text = f.read()
+        nested = decompile_dump(dump_text, jsc_source=jsc_path, nested=True)
+        # func_unknown should be indented inside func_start, and func_check inside func_unknown
+        self.assertIn("\tfunction func_unknown_0x31d4c75ef961(", nested)
+        self.assertIn("\t\tfunction func_check_0x31d4c75efa51(", nested)
+        # Each function emitted exactly once
+        self.assertEqual(nested.count("function func_check_0x31d4c75efa51("), 1)
+        self.assertEqual(nested.count("function func_unknown_0x31d4c75ef961("), 1)
+
+    def test_try_catch_reconstruction(self):
+        from view8 import decompile_dump
+        dump_text = """
+[SharedFunctionInfo] in OldSpace: 0x1000 <SharedFunctionInfo safeCall>
+ - name: <String[8]: #safeCall>
+Parameter count 2
+Register count 2
+Constant pool (size = 1)
+0x2000: [FixedArray] in OldSpace
+ - length: 1
+           0: 0x3000 <String[4]: #fail>
+Handler Table (size = 16)
+   from   to       hdlr (prediction,   data)
+  (   0,   6)  ->     8 (prediction=1, data=0)
+Bytecode (size = 15)
+@    0 : 0b 03                Ldar a0
+@    2 : aa                   Throw
+@    6 : 8a 06                Jump [6] (0x1000 @ 12)
+@    8 : ce                   Star0
+@    9 : 13 00                LdaConstant [0]
+@   11 : b3                   Return
+@   12 : 0e                   LdaUndefined
+@   13 : b3                   Return
+"""
+        out = decompile_dump(dump_text)
+        self.assertIn("try", out)
+        self.assertIn("catch", out)
+        self.assertIn('return "fail"', out)
+
 
 if __name__ == '__main__':
     unittest.main()

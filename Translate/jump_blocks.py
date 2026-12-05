@@ -224,8 +224,17 @@ class JumpBlocks:
         # Wrap try block around the start and end of try_jmp
         self.code[try_jmp.start].translated = "try\n{\n" + self.code[try_jmp.start].translated
 
-        # Find the corresponding catch jump
+        # Find the corresponding catch jump (either at try_jmp.end or the
+        # instruction immediately preceding the catch handler).
         catch_jump = self.jump_table["Jump"].get(try_jmp.end, None)
+        if catch_jump is None:
+            try:
+                prev_offset = self.get_relative_offset(try_jmp.end, -1)
+                cand = self.jump_table["Jump"].get(prev_offset, None)
+                if cand is not None and cand.end > try_jmp.end:
+                    catch_jump = cand
+            except (KeyError, ValueError, IndexError):
+                pass
         if catch_jump:
             self.code[catch_jump.start].translated += "\n}\ncatch\n{"
             self.code[catch_jump.end].translated += "\n}\n"

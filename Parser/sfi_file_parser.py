@@ -253,7 +253,7 @@ def parse_const_pool(line: str, lines, func_name: str) -> List[str]:
 
 
 def parse_exception_table_line(line: str):
-    m = re.search(r"\((\d+)\s*,\s*(\d+)\)\s*->\s*(\d+)", line)
+    m = re.search(r"\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*->\s*(\d+)", line)
     if m:
         from_, to_, key = m.group(1), m.group(2), m.group(3)
         return int(key), [int(from_), int(to_)]
