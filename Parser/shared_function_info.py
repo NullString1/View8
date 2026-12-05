@@ -173,18 +173,25 @@ class SharedFunctionInfo:
             line.decompiled = re.sub(pattern, _replacement, line.decompiled)
 
     def clean_decompiled_code(self):
-        prop_re = re.compile(r'(\b[a-zA-Z0-9_$]+)\["([a-zA-Z_$][a-zA-Z0-9_$]*)"\]')
-        for line in self.code:
-            if not line.decompiled:
-                continue
+        prop_re = re.compile(r'(\b[a-zA-Z_$][a-zA-Z0-9_$]*)\["([a-zA-Z_$][a-zA-Z0-9_$]*)"\]')
+        call_re = re.compile(r"^[a-zA-Z_$][\w$.\[\]]*\(.*\)$")
+        visible_lines = [line for line in self.code if line.visible and line.decompiled]
+        for idx, line in enumerate(visible_lines):
             text = line.decompiled
-            # Replace obj["prop"] with obj.prop
+            # Replace obj["prop"] with obj.prop (only on valid JS identifiers, not numbers)
             text = prop_re.sub(r'\1.\2', text)
-            # Remove redundant ACCU = call(...) assignment if it is a statement call
-            if text.strip().startswith("ACCU = ") and ("(" in text and text.strip().endswith(")")):
-                indent = text[:len(text) - len(text.lstrip())]
-                call_expr = text.strip()[7:]
-                text = indent + call_expr
+            # Remove redundant ACCU = call(...) only when it is a standalone call
+            # statement and the next visible line does not consume ACCU.
+            stripped = text.strip()
+            if stripped.startswith("ACCU = "):
+                call_expr = stripped[7:]
+                next_uses_accu = (
+                    idx + 1 < len(visible_lines)
+                    and "ACCU" in (visible_lines[idx + 1].decompiled or "")
+                )
+                if call_re.match(call_expr) and not next_uses_accu:
+                    indent = text[:len(text) - len(text.lstrip())]
+                    text = indent + call_expr
             line.decompiled = text
 
     def decompile(self, global_vars: GlobalVars):

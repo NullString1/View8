@@ -1,17 +1,15 @@
+import json
 import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from typing import Optional
 
-from Parser.header import read_header_from_file
 from Parser.sfi_file_parser import parse_file
 
 
 def find_d8_binary(d8_path: Optional[str] = None, d8_dir: Optional[str] = None) -> Optional[str]:
-    """Find a usable d8 binary from arguments, environment variables, PATH, or known pools."""
-    candidates = []
+    """Find a usable d8 binary from arguments, environment variables, or PATH."""
     if d8_path and os.path.isfile(d8_path):
         return d8_path
 
@@ -19,14 +17,13 @@ def find_d8_binary(d8_path: Optional[str] = None, d8_dir: Optional[str] = None) 
     if env_d8 and os.path.isfile(env_d8):
         return env_d8
 
-    # Search directory candidates
+    # Search explicit directory candidates
     search_dirs = []
     if d8_dir and os.path.isdir(d8_dir):
         search_dirs.append(d8_dir)
     env_d8_dir = os.environ.get("JSC_EDIT_D8_DIR")
     if env_d8_dir and os.path.isdir(env_d8_dir):
         search_dirs.append(env_d8_dir)
-    search_dirs.extend(["/tmp/opencode/d8pool", "/tmp/opencode/d8-13.6", "/tmp/opencode"])
 
     for sdir in search_dirs:
         if os.path.isdir(sdir):
@@ -54,10 +51,10 @@ def run_disassembler_binary(binary_path: str, file_name: str, out_file_name: str
     bin_name = os.path.basename(real_bin).lower()
 
     with open(out_file_name, 'w', encoding="utf-8", errors="replace") as outfile:
-        # If it is a d8 binary, run loadjsc
+        # If it is a d8 binary, run loadjsc with safely JSON-escaped path
         if "d8" in bin_name:
             abs_input = os.path.abspath(file_name)
-            cmd = [real_bin, "-e", f"loadjsc('{abs_input}')"]
+            cmd = [real_bin, "-e", f"loadjsc({json.dumps(abs_input)})"]
             result = subprocess.run(
                 cmd,
                 cwd=bin_home,
@@ -87,10 +84,16 @@ def run_disassembler_binary(binary_path: str, file_name: str, out_file_name: str
             sys.stderr.write(f"[!] Disassembler stderr: {result.stderr.strip()}\n")
 
 
-def parse_v8cache_file(file_name: str, out_name: str, view8_dir: str, binary_path: Optional[str] = None):
+def parse_v8cache_file(
+    file_name: str,
+    out_name: str,
+    view8_dir: str,
+    binary_path: Optional[str] = None,
+    d8_dir: Optional[str] = None,
+):
     if not binary_path:
         # Try finding d8 or disassembler binary
-        binary_path = find_d8_binary()
+        binary_path = find_d8_binary(d8_dir=d8_dir)
         if not binary_path:
             # Check Bin directory for any binary
             bin_dir = os.path.join(view8_dir, 'Bin')

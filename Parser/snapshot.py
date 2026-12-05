@@ -37,14 +37,16 @@ class SnapshotError(Exception):
 
 def get_uint30(buf: bytes, pos: int) -> tuple:
     """Decode uint30 run-length int at pos. Returns (value, new_pos)."""
-    if pos + 4 > len(buf):
-        raise SnapshotError(f"uint30 at {pos}: need 4 bytes, have {len(buf)-pos}")
-    answer = struct.unpack_from("<I", buf, pos)[0]
-    nbytes = (answer & 3) + 1
+    if pos < 0 or pos >= len(buf):
+        raise SnapshotError(f"uint30 at {pos}: out of bounds (len={len(buf)})")
+    first = buf[pos]
+    nbytes = (first & 3) + 1
     if pos + nbytes > len(buf):
-        raise SnapshotError(f"uint30 at {pos}: truncated")
-    mask = 0xFFFFFFFF >> (32 - 8 * nbytes)
-    return ((answer & mask) >> 2, pos + nbytes)
+        raise SnapshotError(f"uint30 at {pos}: need {nbytes} bytes, have {len(buf) - pos}")
+    answer = 0
+    for i in range(nbytes):
+        answer |= buf[pos + i] << (8 * i)
+    return (answer >> 2, pos + nbytes)
 
 
 def encode_uint30(value: int) -> bytes:
@@ -202,6 +204,8 @@ class Walker:
         self.backrefs.append({"index": idx, "start": start, "kind": "object",
                               "space": space, "size": size})
         map_start = self.pos
+        if self.depth >= 256:
+            raise SnapshotError(f"maximum object nesting depth exceeded at {start}")
         self.depth += 1
         self.read_object()  # the map (exactly 1 slot of content)
         map_end = self.pos
@@ -246,6 +250,8 @@ class Walker:
                 current += count
                 continue
             if b == 0x0D:
+                if self.pos + 4 > len(self.buf):
+                    raise SnapshotError(f"OffHeapBackingStore at {start}: truncated")
                 ln = struct.unpack_from("<I", self.buf, self.pos)[0]
                 self.pos += 4
                 self._raw(ln)
@@ -253,6 +259,8 @@ class Walker:
                             f"len={ln}", 0)
                 continue
             if b == 0x0E:
+                if self.pos + 8 > len(self.buf):
+                    raise SnapshotError(f"OffHeapResizableBackingStore at {start}: truncated")
                 ln, mx = struct.unpack_from("<2I", self.buf, self.pos)
                 self.pos += 8
                 self._raw(ln)
@@ -261,9 +269,11 @@ class Walker:
                 continue
             if b == 0x11:
                 count = self._u30()
-                self._raw(count * TAG_SIZE)
+                rstart, _ = self._raw(count * TAG_SIZE)
                 self._event(start, "VariableRawData",
                             f"words={count}", count)
+                self.events[-1]["raw_start"] = rstart
+                self.events[-1]["raw_end"] = self.pos
                 current += count
                 continue
             if b == 0x17:
@@ -309,6 +319,8 @@ class Walker:
                 current += count
                 continue
             raise SnapshotError(f"bad content op 0x{b:02x} at {start}")
+        if current != n:
+            raise SnapshotError(f"slot overshoot: read {current} slots, expected {n}")
 
     # -- top level -----------------------------------------------------
     def walk(self) -> dict:

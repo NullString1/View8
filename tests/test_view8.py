@@ -51,6 +51,34 @@ class TestPoolInfo(unittest.TestCase):
     def test_clean_pool_value_strings(self):
         self.assertEqual(clean_pool_value("<String[5]: #hello>"), '"hello"')
         self.assertEqual(clean_pool_value("<String[12]: #hello world>"), '"hello world"')
+        self.assertEqual(
+            clean_pool_value("<String[28]: #usage: node check.js <input>>"),
+            '"usage: node check.js <input>"',
+        )
+        self.assertEqual(clean_pool_value("<smi -42>"), "-42")
+        self.assertEqual(clean_pool_value("<Odd Oddball: undefined>"), "undefined")
+        self.assertEqual(clean_pool_value("<Odd Oddball: true>"), "true")
+        self.assertEqual(clean_pool_value("<Odd Oddball: false>"), "false")
+
+    def test_sqlite_tables_db_lookup(self):
+        from Parser.tables_db import load_root_tables, load_ro_heap_strings
+        roots, contents = load_root_tables("13.6.233.17")
+        self.assertIn("18", roots)
+        self.assertEqual(contents.get("console_string"), "console")
+        ro = load_ro_heap_strings(0x4BE86E94)
+        self.assertEqual(ro.get(("0", "61616")), "log")
+        # Unknown version must not silently return V8 13.6 roots
+        self.assertEqual(load_root_tables("99.99.99"), ({}, {}))
+
+    def test_header_magic_validation(self):
+        with self.assertRaises(ValueError):
+            decode_header(b"\x00" * 64)
+
+    def test_uint30_near_eof(self):
+        from Parser.snapshot import get_uint30, encode_uint30
+        buf = encode_uint30(42)  # 1-byte varint
+        val, pos = get_uint30(buf, 0)
+        self.assertEqual((val, pos), (42, 1))
 
     def test_clean_pool_value_roots(self):
         self.assertEqual(clean_pool_value('<root: console_string = "console">'), '"console"')
@@ -174,8 +202,23 @@ Bytecode (size = 91)
         }
         res = decompile_dump(dump_text, pool_overrides=overrides)
         self.assertIn("a0.length === 0", res)
-        self.assertIn('console.log("usage: node check.js <input")', res)
+        self.assertIn('console.log("usage: node check.js <input>")', res)
         self.assertNotIn("<unknown>", res)
+
+    def test_decompile_dump_with_jsc_sqlite_no_node(self):
+        dump_path = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check_dump.txt"
+        jsc_path = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check.jsc"
+        if not (os.path.exists(dump_path) and os.path.exists(jsc_path)):
+            self.skipTest("check fixtures not found")
+        from view8 import decompile_dump
+        with open(dump_path, "r", encoding="utf-8") as f:
+            dump_text = f.read()
+        res = decompile_dump(dump_text, jsc_source=jsc_path)
+        self.assertIn("a0.length === 0", res)
+        self.assertIn('console.log("usage: node check.js <input>")', res)
+        self.assertIn('console.log("denied")', res)
+        self.assertNotIn("<unknown>", res)
+        self.assertNotIn("<ro-heap", res)
 
 
 if __name__ == '__main__':

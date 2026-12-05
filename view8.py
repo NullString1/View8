@@ -38,7 +38,7 @@ def resolve_normalize_map_path(requested_path, out_path, input_path,
 from typing import Optional, Union, Dict
 
 
-def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None):
+def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None, d8_dir=None):
     out_name = 'disasm.tmp'
     view8_dir = os.path.dirname(os.path.abspath(__file__))
     
@@ -46,7 +46,7 @@ def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None):
         out_name = in_file
     else:
         # Disassemble the file
-        parse_v8cache_file(in_file, out_name, view8_dir, disassembler)
+        parse_v8cache_file(in_file, out_name, view8_dir, disassembler, d8_dir=d8_dir)
     
     all_functions = parse_disassembled_file(out_name)
     actual_jsc = in_file if not input_is_disassembled else jsc_path
@@ -143,7 +143,6 @@ def main():
     parser.add_argument('--path', '-p', help="Path to disassembler binary. Required if the input is in the raw format.", default=None)
     parser.add_argument('--d8', help="Path to d8 binary.", default=None)
     parser.add_argument('--d8-dir', '--d8_dir', dest='d8_dir', help="Directory containing d8 binaries.", default=None)
-    parser.add_argument('--node', help="Path to node binary.", default=None)
     parser.add_argument('--export_format', '-e', nargs='+', choices=['v8_opcode', 'translated', 'decompiled', 'serialized'], 
                         help="Specify the export format(s). Options are 'v8_opcode', 'translated', 'decompiled', and 'serialized'. Multiple options can be combined.", 
                         default=['decompiled'])
@@ -254,7 +253,7 @@ def main():
         disassembled = False
         if args.input_format == 'disassembled':
             disassembled = True
-        all_func = disassemble(args.inp, disassembled, args.d8 or args.path, jsc_path=args.jsc)
+        all_func = disassemble(args.inp, disassembled, args.d8 or args.path, jsc_path=args.jsc, d8_dir=args.d8_dir)
         if args.normalize:
             # Normalize before decompilation so every downstream artifact
             # (decompiled code, scope propagation, tree splitting) uses the

@@ -7,14 +7,14 @@ version mapping.
 import os
 import struct
 import sys
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 
 MAGIC_XOR = 0xC0DE0000
 LEGACY_SIZE = 24
 MODERN_SIZE = 28
 
 # Matrix of known V8 versions and corresponding Node.js / Electron releases
-VERSION_MATRIX: List[Dict[str, str]] = [
+VERSION_MATRIX: List[Dict[str, Any]] = [
     {
         "v8": "13.6.233.17",
         "v8_prefix": "13.6",
@@ -46,7 +46,7 @@ VERSION_MATRIX: List[Dict[str, str]] = [
     {
         "v8": "11.3.244.8",
         "v8_prefix": "11.3",
-        "hash": 0x1A2B3C4D,
+        "hash": None,
         "node": "v20.x (Node 20.0 - 20.x LTS)",
         "electron": "v25.x, v26.x, v27.x",
     },
@@ -60,14 +60,14 @@ VERSION_MATRIX: List[Dict[str, str]] = [
     {
         "v8": "10.2.154.26",
         "v8_prefix": "10.2",
-        "hash": 0x4D3C2B1A,
+        "hash": None,
         "node": "v18.x (Node 18.0 - 18.x LTS)",
         "electron": "v20.x, v21.x, v22.x",
     },
     {
         "v8": "9.4.146.24",
         "v8_prefix": "9.4",
-        "hash": 0x94146024,
+        "hash": None,
         "node": "v16.x (Node 16.0 - 16.x LTS)",
         "electron": "v15.x, v16.x, v17.x, v18.x, v19.x",
     },
@@ -106,9 +106,16 @@ def decode_header(data: bytes, total_size: Optional[int] = None) -> Dict[str, Un
     """Decode the header of raw .jsc bytes."""
     if len(data) < LEGACY_SIZE:
         raise ValueError(f"file too small for a header: {len(data)} bytes")
-    
+
+    magic = struct.unpack_from("<I", data, 0)[0]
+    if (magic & 0xFFFF0000) != MAGIC_XOR:
+        raise ValueError(
+            f"invalid V8 code-cache magic 0x{magic:08x} (expected 0xC0DE****)"
+        )
+
     file_len = total_size if total_size is not None else len(data)
 
+    candidates = []
     for size in (MODERN_SIZE, LEGACY_SIZE):
         if len(data) < size:
             continue
@@ -116,7 +123,7 @@ def decode_header(data: bytes, total_size: Optional[int] = None) -> Dict[str, Un
         if size == MODERN_SIZE:
             (magic_m, ver, src, flags, ro, pay, chk) = struct.unpack_from("<7I", data, 0)
             if pay <= file_len - aligned:
-                return {
+                candidates.append({
                     "layout": "modern",
                     "magic": magic_m,
                     "version_hash": ver,
@@ -128,11 +135,11 @@ def decode_header(data: bytes, total_size: Optional[int] = None) -> Dict[str, Un
                     "header_size": aligned,
                     "payload_offset": aligned,
                     "trailing_bytes": file_len - aligned - pay,
-                }
+                })
         else:
             (magic_l, ver, src, flags, pay, chk) = struct.unpack_from("<6I", data, 0)
             if pay <= file_len - aligned:
-                return {
+                candidates.append({
                     "layout": "legacy",
                     "magic": magic_l,
                     "version_hash": ver,
@@ -144,7 +151,16 @@ def decode_header(data: bytes, total_size: Optional[int] = None) -> Dict[str, Un
                     "header_size": aligned,
                     "payload_offset": aligned,
                     "trailing_bytes": file_len - aligned - pay,
-                }
+                })
+
+    if candidates:
+        # Prefer an exact payload_length match (trailing_bytes == 0) so legacy
+        # files whose checksum happens to be <= file_len - 32 are not misclassified.
+        for cand in candidates:
+            if cand["trailing_bytes"] == 0:
+                return cand
+        return candidates[0]
+
     raise ValueError(
         f"payload length fits neither header layout (file size {file_len}). Not a V8 code cache, or truncated."
     )
@@ -160,9 +176,31 @@ def read_header_from_file(file_path: str) -> Dict[str, Union[str, int, None]]:
 
 def find_version_info(header: Dict[str, Union[str, int, None]]) -> Dict[str, str]:
     """Find matching V8, Node.js, and Electron version information from a decoded header."""
-    ver_hash = header.get("version_hash")
+    from Parser.tables_db import lookup_version_by_hash, lookup_version_by_ro_checksum
 
-    # 1. Match by exact version hash
+    ro_chk = header.get("ro_snapshot_checksum")
+    if isinstance(ro_chk, int):
+        db_hit = lookup_version_by_ro_checksum(ro_chk)
+        if db_hit:
+            return {
+                "v8": db_hit["v8"],
+                "node": db_hit["node"],
+                "electron": db_hit["electron"],
+                "confidence": "exact",
+            }
+
+    ver_hash = header.get("version_hash")
+    if isinstance(ver_hash, int):
+        db_hit = lookup_version_by_hash(ver_hash)
+        if db_hit:
+            return {
+                "v8": db_hit["v8"],
+                "node": db_hit["node"],
+                "electron": db_hit["electron"],
+                "confidence": "exact",
+            }
+
+    # 1. Match by exact version hash in static matrix
     if ver_hash is not None:
         for entry in VERSION_MATRIX:
             if entry.get("hash") == ver_hash:
@@ -173,7 +211,7 @@ def find_version_info(header: Dict[str, Union[str, int, None]]) -> Dict[str, str
                     "confidence": "exact",
                 }
 
-    # 2. Match known hashes or default fallback for modern V8
+    # 2. Default fallback based on header layout
     if header.get("layout") == "modern":
         entry = VERSION_MATRIX[0]  # Default to modern V8 13.6
         return {
@@ -203,6 +241,8 @@ def detect_and_print_version(file_path: str) -> bool:
 
     info = find_version_info(header)
     ver_hash_str = f"0x{header['version_hash']:08X}" if header.get("version_hash") is not None else "unknown"
+    ro_chk = header.get("ro_snapshot_checksum")
+    ro_chk_str = f"0x{ro_chk:08X}" if ro_chk is not None else "n/a"
 
     print("==================================================")
     print("V8 Code-Cache (.jsc) Version Information")
@@ -210,7 +250,8 @@ def detect_and_print_version(file_path: str) -> bool:
     print(f"Target File:      {os.path.abspath(file_path)}")
     print(f"Header Layout:    {header['layout']} ({header['header_size']} bytes, payload: {header['payload_length']} bytes)")
     print(f"Version Hash:     {ver_hash_str}")
-    print(f"V8 Version:       {info['v8']}")
+    print(f"RO Checksum:      {ro_chk_str}")
+    print(f"V8 Version:       {info['v8']} ({info['confidence']})")
     print(f"Node.js Version:  {info['node']}")
     print(f"Electron Version: {info['electron']}")
     print("==================================================")

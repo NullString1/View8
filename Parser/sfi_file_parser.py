@@ -18,7 +18,7 @@ import os
 
 
 def get_next_line(source: str):
-    if "\n" in source or (not os.path.isfile(source) and ("[" in source or "@" in source or ":" in source)):
+    if not source or "\n" in source or (not os.path.isfile(source) and ("[" in source or "@" in source or ":" in source)):
         for line in source.splitlines():
             line = line.strip()
             if not line:
@@ -270,12 +270,12 @@ def parse_handler_table(line: str, lines) -> Dict[int, List[int]]:
 
 
 def parse_parameter_count(line: str) -> int:
-    m = re.search(r"Parameter count\s*(\d+)", line, re.IGNORECASE)
+    m = re.search(r"(?:Parameter count|parameter_count:)\s*(\d+)", line, re.IGNORECASE)
     return int(m.group(1)) if m else 0
 
 
 def parse_register_count(line: str) -> int:
-    m = re.search(r"Register count\s*(\d+)", line, re.IGNORECASE)
+    m = re.search(r"(?:Register count|register_count:)\s*(\d+)", line, re.IGNORECASE)
     return int(m.group(1)) if m else 0
 
 
@@ -355,12 +355,17 @@ def parse_shared_function_info(lines, name: str = "", declarer=None) -> str:
 def parse_file(file: str = "test.txt") -> Dict[str, SharedFunctionInfo]:
     global all_functions
     all_functions = {}
+    set_repeat_line_flag(False)
     lines = get_next_line(file)
     while True:
         line = next(lines)
         if line is None:
             break
-        if line.startswith("Start SharedFunctionInfo") or "[SharedFunctionInfo]" in line or "[BytecodeArray]" in line:
+        if line.startswith("Start SharedFunctionInfo"):
+            set_repeat_line_flag(True)
+            parse_shared_function_info(lines, "start")
+            break
+        if "[SharedFunctionInfo]" in line or "[BytecodeArray]" in line:
             set_repeat_line_flag(True)
             parse_shared_function_info(lines, "start")
 
