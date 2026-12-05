@@ -83,12 +83,12 @@ def _content_slots(rb, pool: dict) -> list:
     return ops
 
 
-def describe_pool(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: Optional[int] = None) -> list:
-    roots, contents = load_root_tables(version, ro_snapshot_checksum=ro_snapshot_checksum)
+def _extract_slots(rb, obj: dict) -> list:
+    """Extract ordered slot descriptors for an object's content range."""
     tag_size = getattr(rb, "tag_size", 8)
     hot_ids = None
     slots: list = []
-    for ev in _content_slots(rb, pool):
+    for ev in _content_slots(rb, obj):
         op = ev["op"]
         if op in ("FixedRawData", "VariableRawData") and "raw_start" in ev:
             slots.extend([("raw", ev["raw_start"] + i * tag_size)
@@ -122,6 +122,12 @@ def describe_pool(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: 
             slots.append(("special",))
         else:
             raise ValueError(f"unexpected pool content op {op}")
+    return slots
+
+
+def describe_pool(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: Optional[int] = None) -> list:
+    roots, contents = load_root_tables(version, ro_snapshot_checksum=ro_snapshot_checksum)
+    slots = _extract_slots(rb, pool)
 
     if len(slots) != pool["size"] - 1:
         raise ValueError(f"pool slot miscount ({len(slots)} != {pool['size'] - 1})")
@@ -130,7 +136,9 @@ def describe_pool(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: 
             for j, s in enumerate(slots[1:])]
 
 
-def _describe_slot(rb, pool, slot, payload, roots, contents):
+def _describe_slot(rb, pool, slot, payload, roots, contents, _depth: int = 0):
+    if _depth > 4:
+        return None
     kind = slot[0]
     if kind in ("root", "repeat"):
         name = roots.get(str(slot[1]), f"root#{slot[1]}")
@@ -163,11 +171,36 @@ def _describe_slot(rb, pool, slot, payload, roots, contents):
             target = next((o for o in rb.objects if o["start"] == slot[1]), None)
             if target is None:
                 return None
-        return _describe_object(rb, target, roots, contents)
+        return _describe_object(rb, target, roots, contents, _depth=_depth + 1)
     return None
 
 
-def _describe_object(rb, obj: dict, roots, contents):
+def _decode_bigint(rb, obj: dict) -> Optional[str]:
+    runs = rb.raw_runs(obj)
+    if not runs:
+        return None
+    rs, re_ = runs[0]["raw_start"], runs[0]["raw_end"]
+    if re_ - rs < 4:
+        return None
+    bitfield = struct.unpack_from("<I", rb.payload, rs)[0]
+    sign = bitfield & 1
+    length = (bitfield >> 1) & 0x3FFFFFFF
+    if length == 0:
+        return "<BigInt 0>"
+    tag_size = getattr(rb, "tag_size", 8)
+    digits_off = rs + (4 if tag_size == 4 else 8)
+    if digits_off + length * 8 > re_:
+        return None
+    val = 0
+    for i in range(length):
+        digit = struct.unpack_from("<Q", rb.payload, digits_off + i * 8)[0]
+        val |= digit << (64 * i)
+    if sign:
+        val = -val
+    return f"<BigInt {val}>"
+
+
+def _describe_object(rb, obj: dict, roots, contents, _depth: int = 0):
     try:
         _, rid = rb.map_root(obj)
     except Exception:
@@ -184,6 +217,64 @@ def _describe_object(rb, obj: dict, roots, contents):
         if runs and runs[0]["raw_end"] - runs[0]["raw_start"] >= 8:
             val = struct.unpack_from("<d", rb.payload, runs[0]["raw_start"])[0]
             return f"<HeapNumber {val!r}>"
+    if name == "bigint_map":
+        res = _decode_bigint(rb, obj)
+        if res is not None:
+            return res
+    if name == "array_boilerplate_description_map" and _depth <= 3:
+        try:
+            children = rb.direct_children(obj)
+            if children:
+                elem_slots = _extract_slots(rb, children[0])
+                payload = bytes(rb.payload)
+                items = []
+                for s in elem_slots[1:]:
+                    d = _describe_slot(rb, children[0], s, payload, roots, contents, _depth + 1)
+                    items.append(clean_pool_value(d) if d is not None else "undefined")
+                return "[" + ", ".join(items) + "]"
+        except Exception:
+            pass
+    if name == "object_boilerplate_description_map" and _depth <= 3:
+        try:
+            slots = _extract_slots(rb, obj)
+            payload = bytes(rb.payload)
+            # Skip leading raw metadata slots (flags/capacity/length)
+            start_idx = 0
+            while start_idx < len(slots) and slots[start_idx][0] == "raw":
+                start_idx += 1
+            kv_slots = slots[start_idx:]
+            pairs = []
+            for i in range(0, len(kv_slots) - 1, 2):
+                kd = _describe_slot(rb, obj, kv_slots[i], payload, roots, contents, _depth + 1)
+                vd = _describe_slot(rb, obj, kv_slots[i + 1], payload, roots, contents, _depth + 1)
+                if kd is not None:
+                    k_clean = clean_pool_value(kd)
+                    v_clean = clean_pool_value(vd) if vd is not None else "null"
+                    pairs.append(f"{k_clean}: {v_clean}")
+            return "{" + ", ".join(pairs) + "}"
+        except Exception:
+            pass
+    if name == "regexp_boilerplate_description_map" and _depth <= 3:
+        try:
+            from Translate.translate_table import parse_regex_flags
+            slots = _extract_slots(rb, obj)
+            payload = bytes(rb.payload)
+            pattern = None
+            flags_str = ""
+            for s in slots:
+                d = _describe_slot(rb, obj, s, payload, roots, contents, _depth + 1)
+                if d and d.startswith("<String["):
+                    m = re.match(r"^<String\[\d+\]:\s*#(.*)>$", d, re.DOTALL)
+                    if m:
+                        pattern = m.group(1)
+                elif d and d.startswith("<smi "):
+                    m = re.match(r"^<smi\s+(-?\d+)>$", d)
+                    if m:
+                        flags_str = parse_regex_flags(int(m.group(1)))
+            if pattern is not None:
+                return f"/{pattern}/{flags_str}"
+        except Exception:
+            pass
     return f"[{name}]"
 
 
@@ -203,6 +294,11 @@ def clean_pool_value(raw_str: str) -> str:
     m = re.match(r"^<smi\s+(-?\d+)>$", raw_str)
     if m:
         return m.group(1)
+
+    # BigInt: <BigInt 123> -> "123n"
+    m = re.match(r"^<BigInt\s+(-?\d+)>$", raw_str)
+    if m:
+        return f"{m.group(1)}n"
 
     # Regular strings: <String[N]: #...> (greedy + DOTALL so embedded '>' is preserved)
     m = re.match(r"^<String\[\d+\]:\s*#(.*)>$", raw_str, re.DOTALL)

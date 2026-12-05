@@ -20,7 +20,7 @@ REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from Parser.tables_db import get_tables_dir  # noqa: E402
+from Parser.tables_db import extract_and_cache_from_d8, get_tables_dir  # noqa: E402
 
 _RRO = re.compile(
     r"ReadOnlyHeapRef \[(\d+),\s*(\d+)\]\s*:\s*\S+\s+<String\[(\d+)\]:\s*#(.*)>$"
@@ -107,12 +107,31 @@ def extract_from_node(node_bin: str, tables_dir: str, electron_version: str = ""
 def main():
     parser = argparse.ArgumentParser(description="Generate per-checksum JSON tables in Parser/tables/")
     parser.add_argument("--tables-dir", default=get_tables_dir(), help="Output tables directory")
-    parser.add_argument("--from-node", required=True, help="Path to official node binary")
+    parser.add_argument("--from-node", help="Path to official node binary")
+    parser.add_argument("--from-d8", help="Path to d8 binary (requires --ro-checksum)")
+    parser.add_argument("--ro-checksum", help="Hex ro_snapshot_checksum for --from-d8 (e.g. 0x4be86e94)")
+    parser.add_argument("--v8-version", default="", help="V8 version string for --from-d8")
     parser.add_argument("--electron-version", default="", help="Optional Electron version note")
     args = parser.parse_args()
 
-    info = extract_from_node(args.from_node, args.tables_dir, args.electron_version)
-    print(json.dumps(info))
+    if args.from_node:
+        info = extract_from_node(args.from_node, args.tables_dir, args.electron_version)
+        print(json.dumps(info))
+    elif args.from_d8:
+        if not args.ro_checksum:
+            parser.error("--from-d8 requires --ro-checksum")
+        ro_chk = int(args.ro_checksum, 16)
+        ok = extract_and_cache_from_d8(
+            args.from_d8,
+            ro_chk,
+            v8_version=args.v8_version or None,
+            cache_dir=args.tables_dir,
+        )
+        if not ok:
+            raise SystemExit("d8 did not emit --trace-deserialization output")
+        print(json.dumps({"file": os.path.join(args.tables_dir, f"0x{ro_chk:08x}.json"), "ok": True}))
+    else:
+        parser.error("Specify --from-node or --from-d8")
 
 
 if __name__ == "__main__":

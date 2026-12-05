@@ -191,6 +191,50 @@ class TestPoolInfo(unittest.TestCase):
         entries = describe_pool(idx, found_pool, "13.6.233.17", ro_snapshot_checksum=0x4BE86E94)
         self.assertEqual(entries, [(0, "<smi -7>"), (1, "<HeapNumber 3.5>")])
 
+    def test_snapshot_bigint_and_object_boilerplate_decoders(self):
+        import struct
+        from Parser.snapshot import SnapshotIndex, encode_uint30
+        from Parser.poolinfo import describe_pool
+
+        self.assertEqual(clean_pool_value("<BigInt -9007199254740993>"), "-9007199254740993n")
+
+        # Build a synthetic tag_size=4 snapshot with a BigInt(-42) and ObjectBoilerplateDescription({a: 1})
+        # Root indices in 0x4be86e94: 43 = bigint_map, 44 = object_boilerplate_description_map, 171 = prototype_string
+        bigint_obj = (
+            bytes([0x01]) + encode_uint30(4)          # Old, 4 slots (map + bitfield + 2*4B digit)
+            + bytes([0x07]) + encode_uint30(43)       # RootArray[43] = bigint_map
+            + bytes([0x62])                           # FixedRawData(3 words = 12 bytes)
+            + struct.pack("<IQ", (1 << 1) | 1, 42)    # length=1, sign=1 (negative), digit=42
+        )
+        obj_bp = (
+            bytes([0x01]) + encode_uint30(4)          # Old, 4 slots (map + flags + key + val)
+            + bytes([0x07]) + encode_uint30(44)       # RootArray[44] = object_boilerplate_description_map
+            + bytes([0x60]) + struct.pack("<I", 0)    # 1 raw metadata slot (flags)
+            + bytes([0x07]) + encode_uint30(171)      # key: RootArray[171] = prototype_string ("prototype")
+            + bytes([0x60]) + struct.pack("<i", 5 << 1)  # val: Smi(5)
+        )
+        pool_obj = (
+            bytes([0x01]) + encode_uint30(4)          # map + len=2 + 2 entries
+            + bytes([0x40 + 12])                      # fixed_array_map
+            + bytes([0x60]) + struct.pack("<i", 2 << 1)
+            + bigint_obj
+            + obj_bp
+        )
+        bc_obj = (
+            bytes([0x03]) + encode_uint30(4)
+            + bytes([0x40 + 12])
+            + bytes([0x1E])                           # sandbox marker -> tag_size=4
+            + pool_obj
+            + bytes([0x60]) + b"\x0e\xb3\x00\x00"
+        )
+        payload = bc_obj + bytes([0x0B])
+        header = struct.pack("<7I", 0xC0DE0689, 0xDC338CFA, 10, 0, 0x4BE86E94, len(payload), 0) + b"\x00" * 4
+        idx = SnapshotIndex(header + payload)
+        _, found_bc = idx.bc_object_for_stream(b"\x0e\xb3")
+        found_pool = idx.pool_of_bc(found_bc)
+        entries = describe_pool(idx, found_pool, "13.6.233.17", ro_snapshot_checksum=0x4BE86E94)
+        self.assertEqual(entries, [(0, "<BigInt -42>"), (1, '{"prototype": 5}')])
+
     def test_clean_pool_value_roots(self):
         self.assertEqual(clean_pool_value('<root: console_string = "console">'), '"console"')
         self.assertEqual(clean_pool_value('<root: process_string = "process">'), '"process"')
