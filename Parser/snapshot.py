@@ -66,21 +66,15 @@ def encode_uint30(value: int) -> bytes:
 
 
 def parse_header(data: bytes) -> dict:
-    """Parse the 32-byte code-cache header. Raises SnapshotError."""
-    if len(data) < HEADER_SIZE:
-        raise SnapshotError(f"file too small for header: {len(data)}")
-    magic, ver, src, flags, ro, pay, chk = struct.unpack_from("<7I", data, 0)
-    if pay > len(data) - HEADER_SIZE:
-        raise SnapshotError(
-            f"payload length {pay} exceeds file {len(data)} (need 32-byte header)")
-    return {
-        "magic": magic, "version_hash": ver, "source_hash": src,
-        "flag_hash": flags, "ro_snapshot_checksum": ro,
-        "payload_length": pay, "checksum": chk,
-        "header_size": HEADER_SIZE,
-        "payload_offset": HEADER_SIZE,
-        "total_size": len(data),
-    }
+    """Parse a V8 code-cache header (modern 32-byte or legacy 24-byte). Raises SnapshotError."""
+    from Parser.header import decode_header
+
+    try:
+        hdr = decode_header(data)
+    except ValueError as e:
+        raise SnapshotError(str(e)) from e
+    hdr["total_size"] = len(data)
+    return hdr
 
 
 def payload_of(data: bytes) -> bytes:

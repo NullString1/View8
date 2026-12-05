@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "view8"
+version = "0.2.0"
+description = "Static V8 bytecode cache (.jsc) decompiler and snapshot analyzer"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.scripts]
+view8 = "view8:main"
+
+[tool.setuptools]
+py-modules = ["view8", "view8_util", "split_util"]
+
+[tool.setuptools.packages.find]
+include = ["Parser*", "Translate*", "Simplify*"]
+
+[tool.setuptools.package-data]
+Parser = ["tables/*.json"]

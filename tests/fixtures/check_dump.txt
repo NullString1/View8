@@ -1,0 +1,744 @@
+
+Start SharedFunctionInfo
+0x31d4c75ef909: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: AnonymousExpression
+ - function_map_index: 217
+ - formal_parameter_count: 1
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c1440081 <BytecodeArray[6]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 0
+ - start position: 0
+ - end position: 515
+ - scope info: 0x31d4c75efd21 <ScopeInfo SCRIPT_SCOPE>
+ - length: 0
+ - feedback_metadata: 0x31d4c75efd61: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 0
+ - create_closure_slot_count: 1
+
+ - function_literal_id: 0
+ - unique_id: 846
+ - age: 0
+
+Start BytecodeArray
+Parameter count 1
+Register count 1
+Frame size 8
+    0 S> 0x3864c14400c0 @    0 : 89 00 00 00       CreateClosure [0], [0], #0
+         0x3864c14400c4 @    4 : ce                Star0
+  515 S> 0x3864c14400c5 @    5 : b3                Return
+Constant pool (size = 1)
+0x3864c14400e1: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 1
+           0: 0x31d4c75ef961 <SharedFunctionInfo>
+Start SharedFunctionInfo
+0x31d4c75ef961: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: <unknown>
+ - inferred name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: AnonymousExpression
+ - function_map_index: 217
+ - formal_parameter_count: 6
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c14400f9 <BytecodeArray[45]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 1
+ - start position: 10
+ - end position: 513
+ - scope info: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+ - length: 5
+ - feedback_metadata: 0x31d4c75efd01: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 8
+ - create_closure_slot_count: 1
+ Slot #0 LoadGlobalNotInsideTypeof
+ Slot #2 LoadProperty
+ Slot #4 LoadKeyed
+ Slot #6 Call
+
+ - function_literal_id: 1
+ - unique_id: 845
+ - age: 0
+
+Start BytecodeArray
+Parameter count 6
+Register count 4
+Frame size 32
+   10 E> 0x3864c1440138 @    0 : 8c 00 02          CreateFunctionContext [0], [2]
+         0x3864c144013b @    3 : 1c f8             PushContext r1
+         0x3864c144013d @    5 : 10                LdaTheHole
+         0x3864c144013e @    6 : 27 02             StaCurrentContextSlot [2]
+         0x3864c1440140 @    8 : 10                LdaTheHole
+         0x3864c1440141 @    9 : 27 03             StaCurrentContextSlot [3]
+         0x3864c1440143 @   11 : 89 01 00 02       CreateClosure [1], [0], #2
+         0x3864c1440147 @   15 : ce                Star0
+  159 S> 0x3864c1440148 @   16 : 13 02             LdaConstant [2]
+  159 E> 0x3864c144014a @   18 : 27 02             StaCurrentContextSlot [2]
+  195 S> 0x3864c144014c @   20 : 13 03             LdaConstant [3]
+  195 E> 0x3864c144014e @   22 : 27 03             StaCurrentContextSlot [3]
+  493 S> 0x3864c1440150 @   24 : 23 04 00          LdaGlobal [4], [0]
+         0x3864c1440153 @   27 : cb                Star3
+  501 E> 0x3864c1440154 @   28 : 33 f6 05 02       GetNamedProperty r3, [5], [2]
+         0x3864c1440158 @   32 : cb                Star3
+         0x3864c1440159 @   33 : 0d 02             LdaSmi [2]
+  505 E> 0x3864c144015b @   35 : 35 f6 04          GetKeyedProperty r3, [4]
+         0x3864c144015e @   38 : cb                Star3
+  487 E> 0x3864c144015f @   39 : 69 f9 f6 06       CallUndefinedReceiver1 r0, r3, [6]
+         0x3864c1440163 @   43 : 0e                LdaUndefined
+  512 S> 0x3864c1440164 @   44 : b3                Return
+Constant pool (size = 6)
+0x3864c1440199: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 6
+           0: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+           1: 0x31d4c75efa51 <SharedFunctionInfo check>
+Start SharedFunctionInfo
+0x31d4c75efa51: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: 0x31d4c75efb61 <String[5]: #check>
+ - inferred name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: Declaration
+ - function_map_index: 217
+ - formal_parameter_count: 2
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c14401d9 <BytecodeArray[91]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 226
+ - start position: 240
+ - end position: 485
+ - scope info: 0x31d4c75efb11 <ScopeInfo FUNCTION_SCOPE>
+ - outer scope info: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+ - length: 1
+ - feedback_metadata: 0x31d4c75efb79: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 15
+ - create_closure_slot_count: 0
+ Slot #0 LoadProperty
+ Slot #2 CompareOp
+ Slot #3 LoadGlobalNotInsideTypeof
+ Slot #5 LoadProperty
+ Slot #7 Call
+ Slot #9 CompareOp
+ Slot #10 BinaryOp
+ Slot #11 Call
+ Slot #13 Call
+
+ - function_literal_id: 2
+ - unique_id: 844
+ - age: 0
+
+Start BytecodeArray
+Parameter count 2
+Register count 3
+Frame size 24
+  252 S> 0x3864c1440218 @    0 : 0b 03             Ldar a0
+         0x3864c144021a @    2 : 22 01             TestTypeOf #1
+         0x3864c144021c @    4 : a3 0d             JumpIfFalse [13] (0x3864c1440229 @ 17)
+  291 E> 0x3864c144021e @    6 : 33 03 00 00       GetNamedProperty a0, [0], [0]
+         0x3864c1440222 @   10 : ce                Star0
+         0x3864c1440223 @   11 : 0c                LdaZero
+  298 E> 0x3864c1440224 @   12 : 74 f9 02          TestEqualStrict r0, [2]
+         0x3864c1440227 @   15 : a3 15             JumpIfFalse [21] (0x3864c144023c @ 36)
+  311 S> 0x3864c1440229 @   17 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c144022c @   20 : cd                Star1
+  319 E> 0x3864c144022d @   21 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440231 @   25 : ce                Star0
+         0x3864c1440232 @   26 : 13 03             LdaConstant [3]
+         0x3864c1440234 @   28 : cc                Star2
+  319 E> 0x3864c1440235 @   29 : 65 f9 f8 f7 07    CallProperty1 r0, r1, r2, [7]
+  360 S> 0x3864c144023a @   34 : 0e                LdaUndefined
+  367 S> 0x3864c144023b @   35 : b3                Return
+  374 S> 0x3864c144023c @   36 : 19 02             LdaImmutableCurrentContextSlot [2]
+  388 E> 0x3864c144023e @   38 : b4 04             ThrowReferenceErrorIfHole [4]
+  384 E> 0x3864c1440240 @   40 : 74 03 09          TestEqualStrict a0, [9]
+         0x3864c1440243 @   43 : a3 1d             JumpIfFalse [29] (0x3864c1440260 @ 72)
+  402 S> 0x3864c1440245 @   45 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440248 @   48 : cd                Star1
+  410 E> 0x3864c1440249 @   49 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c144024d @   53 : ce                Star0
+         0x3864c144024e @   54 : 13 05             LdaConstant [5]
+         0x3864c1440250 @   56 : cc                Star2
+         0x3864c1440251 @   57 : 19 03             LdaImmutableCurrentContextSlot [3]
+  435 E> 0x3864c1440253 @   59 : b4 06             ThrowReferenceErrorIfHole [6]
+  433 E> 0x3864c1440255 @   61 : 3f f7 0a          Add r2, [10]
+         0x3864c1440258 @   64 : cc                Star2
+  410 E> 0x3864c1440259 @   65 : 65 f9 f8 f7 0b    CallProperty1 r0, r1, r2, [11]
+         0x3864c144025e @   70 : 93 13             Jump [19] (0x3864c1440271 @ 89)
+  457 S> 0x3864c1440260 @   72 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440263 @   75 : cd                Star1
+  465 E> 0x3864c1440264 @   76 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440268 @   80 : ce                Star0
+         0x3864c1440269 @   81 : 13 07             LdaConstant [7]
+         0x3864c144026b @   83 : cc                Star2
+  465 E> 0x3864c144026c @   84 : 65 f9 f8 f7 0d    CallProperty1 r0, r1, r2, [13]
+         0x3864c1440271 @   89 : 0e                LdaUndefined
+  484 S> 0x3864c1440272 @   90 : b3                Return
+Constant pool (size = 8)
+0x3864c14402b9: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 8
+           0: <unknown>
+           1: <unknown>
+           2: <unknown>
+           3: 0x31d4c75efaa9 <String[28]: #usage: node check.js <input>>
+           4: 0x31d4c75efa21 <String[6]: #SECRET>
+           5: 0x31d4c75efad9 <String[16]: #ACCESS GRANTED: >
+           6: 0x31d4c75efa39 <String[4]: #FLAG>
+           7: 0x31d4c75efaf9 <String[6]: #denied>
+Handler Table (size = 0)
+Source Position Table (size = 46)
+0x3864c1440279 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+
+End SharedFunctionInfo
+
+           2: 0x31d4c75efc79 <String[19]: #amber-7749-octarine>
+           3: 0x31d4c75efca1 <String[26]: #FLAG{jsc_round_trip_works}>
+           4: 0x31d4c75efcd1 <String[7]: #process>
+           5: 0x31d4c75efce9 <String[4]: #argv>
+Handler Table (size = 0)
+Source Position Table (size = 25)
+0x3864c1440169 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+
+End SharedFunctionInfo
+
+Handler Table (size = 0)
+Source Position Table (size = 7)
+0x3864c14400c9 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+
+End SharedFunctionInfo
+
+Start SharedFunctionInfo
+0x31d4c75ef909: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: AnonymousExpression
+ - function_map_index: 217
+ - formal_parameter_count: 1
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c1440081 <BytecodeArray[6]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 0
+ - start position: 0
+ - end position: 515
+ - scope info: 0x31d4c75efd21 <ScopeInfo SCRIPT_SCOPE>
+ - length: 0
+ - feedback_metadata: 0x31d4c75efd61: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 0
+ - create_closure_slot_count: 1
+
+ - function_literal_id: 0
+ - unique_id: 846
+ - age: 0
+
+Start BytecodeArray
+Parameter count 1
+Register count 1
+Frame size 8
+    0 S> 0x3864c14400c0 @    0 : 89 00 00 00       CreateClosure [0], [0], #0
+         0x3864c14400c4 @    4 : ce                Star0
+  515 S> 0x3864c14400c5 @    5 : b3                Return
+Constant pool (size = 1)
+0x3864c14400e1: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 1
+           0: 0x31d4c75ef961 <SharedFunctionInfo>
+Start SharedFunctionInfo
+0x31d4c75ef961: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: <unknown>
+ - inferred name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: AnonymousExpression
+ - function_map_index: 217
+ - formal_parameter_count: 6
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c14400f9 <BytecodeArray[45]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 1
+ - start position: 10
+ - end position: 513
+ - scope info: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+ - length: 5
+ - feedback_metadata: 0x31d4c75efd01: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 8
+ - create_closure_slot_count: 1
+ Slot #0 LoadGlobalNotInsideTypeof
+ Slot #2 LoadProperty
+ Slot #4 LoadKeyed
+ Slot #6 Call
+
+ - function_literal_id: 1
+ - unique_id: 845
+ - age: 0
+
+Start BytecodeArray
+Parameter count 6
+Register count 4
+Frame size 32
+   10 E> 0x3864c1440138 @    0 : 8c 00 02          CreateFunctionContext [0], [2]
+         0x3864c144013b @    3 : 1c f8             PushContext r1
+         0x3864c144013d @    5 : 10                LdaTheHole
+         0x3864c144013e @    6 : 27 02             StaCurrentContextSlot [2]
+         0x3864c1440140 @    8 : 10                LdaTheHole
+         0x3864c1440141 @    9 : 27 03             StaCurrentContextSlot [3]
+         0x3864c1440143 @   11 : 89 01 00 02       CreateClosure [1], [0], #2
+         0x3864c1440147 @   15 : ce                Star0
+  159 S> 0x3864c1440148 @   16 : 13 02             LdaConstant [2]
+  159 E> 0x3864c144014a @   18 : 27 02             StaCurrentContextSlot [2]
+  195 S> 0x3864c144014c @   20 : 13 03             LdaConstant [3]
+  195 E> 0x3864c144014e @   22 : 27 03             StaCurrentContextSlot [3]
+  493 S> 0x3864c1440150 @   24 : 23 04 00          LdaGlobal [4], [0]
+         0x3864c1440153 @   27 : cb                Star3
+  501 E> 0x3864c1440154 @   28 : 33 f6 05 02       GetNamedProperty r3, [5], [2]
+         0x3864c1440158 @   32 : cb                Star3
+         0x3864c1440159 @   33 : 0d 02             LdaSmi [2]
+  505 E> 0x3864c144015b @   35 : 35 f6 04          GetKeyedProperty r3, [4]
+         0x3864c144015e @   38 : cb                Star3
+  487 E> 0x3864c144015f @   39 : 69 f9 f6 06       CallUndefinedReceiver1 r0, r3, [6]
+         0x3864c1440163 @   43 : 0e                LdaUndefined
+  512 S> 0x3864c1440164 @   44 : b3                Return
+Constant pool (size = 6)
+0x3864c1440199: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 6
+           0: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+           1: 0x31d4c75efa51 <SharedFunctionInfo check>
+Start SharedFunctionInfo
+0x31d4c75efa51: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: 0x31d4c75efb61 <String[5]: #check>
+ - inferred name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: Declaration
+ - function_map_index: 217
+ - formal_parameter_count: 2
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c14401d9 <BytecodeArray[91]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 226
+ - start position: 240
+ - end position: 485
+ - scope info: 0x31d4c75efb11 <ScopeInfo FUNCTION_SCOPE>
+ - outer scope info: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+ - length: 1
+ - feedback_metadata: 0x31d4c75efb79: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 15
+ - create_closure_slot_count: 0
+ Slot #0 LoadProperty
+ Slot #2 CompareOp
+ Slot #3 LoadGlobalNotInsideTypeof
+ Slot #5 LoadProperty
+ Slot #7 Call
+ Slot #9 CompareOp
+ Slot #10 BinaryOp
+ Slot #11 Call
+ Slot #13 Call
+
+ - function_literal_id: 2
+ - unique_id: 844
+ - age: 0
+
+Start BytecodeArray
+Parameter count 2
+Register count 3
+Frame size 24
+  252 S> 0x3864c1440218 @    0 : 0b 03             Ldar a0
+         0x3864c144021a @    2 : 22 01             TestTypeOf #1
+         0x3864c144021c @    4 : a3 0d             JumpIfFalse [13] (0x3864c1440229 @ 17)
+  291 E> 0x3864c144021e @    6 : 33 03 00 00       GetNamedProperty a0, [0], [0]
+         0x3864c1440222 @   10 : ce                Star0
+         0x3864c1440223 @   11 : 0c                LdaZero
+  298 E> 0x3864c1440224 @   12 : 74 f9 02          TestEqualStrict r0, [2]
+         0x3864c1440227 @   15 : a3 15             JumpIfFalse [21] (0x3864c144023c @ 36)
+  311 S> 0x3864c1440229 @   17 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c144022c @   20 : cd                Star1
+  319 E> 0x3864c144022d @   21 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440231 @   25 : ce                Star0
+         0x3864c1440232 @   26 : 13 03             LdaConstant [3]
+         0x3864c1440234 @   28 : cc                Star2
+  319 E> 0x3864c1440235 @   29 : 65 f9 f8 f7 07    CallProperty1 r0, r1, r2, [7]
+  360 S> 0x3864c144023a @   34 : 0e                LdaUndefined
+  367 S> 0x3864c144023b @   35 : b3                Return
+  374 S> 0x3864c144023c @   36 : 19 02             LdaImmutableCurrentContextSlot [2]
+  388 E> 0x3864c144023e @   38 : b4 04             ThrowReferenceErrorIfHole [4]
+  384 E> 0x3864c1440240 @   40 : 74 03 09          TestEqualStrict a0, [9]
+         0x3864c1440243 @   43 : a3 1d             JumpIfFalse [29] (0x3864c1440260 @ 72)
+  402 S> 0x3864c1440245 @   45 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440248 @   48 : cd                Star1
+  410 E> 0x3864c1440249 @   49 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c144024d @   53 : ce                Star0
+         0x3864c144024e @   54 : 13 05             LdaConstant [5]
+         0x3864c1440250 @   56 : cc                Star2
+         0x3864c1440251 @   57 : 19 03             LdaImmutableCurrentContextSlot [3]
+  435 E> 0x3864c1440253 @   59 : b4 06             ThrowReferenceErrorIfHole [6]
+  433 E> 0x3864c1440255 @   61 : 3f f7 0a          Add r2, [10]
+         0x3864c1440258 @   64 : cc                Star2
+  410 E> 0x3864c1440259 @   65 : 65 f9 f8 f7 0b    CallProperty1 r0, r1, r2, [11]
+         0x3864c144025e @   70 : 93 13             Jump [19] (0x3864c1440271 @ 89)
+  457 S> 0x3864c1440260 @   72 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440263 @   75 : cd                Star1
+  465 E> 0x3864c1440264 @   76 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440268 @   80 : ce                Star0
+         0x3864c1440269 @   81 : 13 07             LdaConstant [7]
+         0x3864c144026b @   83 : cc                Star2
+  465 E> 0x3864c144026c @   84 : 65 f9 f8 f7 0d    CallProperty1 r0, r1, r2, [13]
+         0x3864c1440271 @   89 : 0e                LdaUndefined
+  484 S> 0x3864c1440272 @   90 : b3                Return
+Constant pool (size = 8)
+0x3864c14402b9: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 8
+           0: <unknown>
+           1: <unknown>
+           2: <unknown>
+           3: 0x31d4c75efaa9 <String[28]: #usage: node check.js <input>>
+           4: 0x31d4c75efa21 <String[6]: #SECRET>
+           5: 0x31d4c75efad9 <String[16]: #ACCESS GRANTED: >
+           6: 0x31d4c75efa39 <String[4]: #FLAG>
+           7: 0x31d4c75efaf9 <String[6]: #denied>
+Handler Table (size = 0)
+Source Position Table (size = 46)
+0x3864c1440279 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+
+End SharedFunctionInfo
+
+           2: 0x31d4c75efc79 <String[19]: #amber-7749-octarine>
+           3: 0x31d4c75efca1 <String[26]: #FLAG{jsc_round_trip_works}>
+           4: 0x31d4c75efcd1 <String[7]: #process>
+           5: 0x31d4c75efce9 <String[4]: #argv>
+Handler Table (size = 0)
+Source Position Table (size = 25)
+0x3864c1440169 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+
+End SharedFunctionInfo
+
+Handler Table (size = 0)
+Source Position Table (size = 7)
+0x3864c14400c9 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+End SharedFunctionInfo
+
+Start SharedFunctionInfo
+0x31d4c75ef961: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: <unknown>
+ - inferred name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: AnonymousExpression
+ - function_map_index: 217
+ - formal_parameter_count: 6
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c14400f9 <BytecodeArray[45]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 1
+ - start position: 10
+ - end position: 513
+ - scope info: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+ - length: 5
+ - feedback_metadata: 0x31d4c75efd01: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 8
+ - create_closure_slot_count: 1
+ Slot #0 LoadGlobalNotInsideTypeof
+ Slot #2 LoadProperty
+ Slot #4 LoadKeyed
+ Slot #6 Call
+
+ - function_literal_id: 1
+ - unique_id: 845
+ - age: 0
+
+Start BytecodeArray
+Parameter count 6
+Register count 4
+Frame size 32
+   10 E> 0x3864c1440138 @    0 : 8c 00 02          CreateFunctionContext [0], [2]
+         0x3864c144013b @    3 : 1c f8             PushContext r1
+         0x3864c144013d @    5 : 10                LdaTheHole
+         0x3864c144013e @    6 : 27 02             StaCurrentContextSlot [2]
+         0x3864c1440140 @    8 : 10                LdaTheHole
+         0x3864c1440141 @    9 : 27 03             StaCurrentContextSlot [3]
+         0x3864c1440143 @   11 : 89 01 00 02       CreateClosure [1], [0], #2
+         0x3864c1440147 @   15 : ce                Star0
+  159 S> 0x3864c1440148 @   16 : 13 02             LdaConstant [2]
+  159 E> 0x3864c144014a @   18 : 27 02             StaCurrentContextSlot [2]
+  195 S> 0x3864c144014c @   20 : 13 03             LdaConstant [3]
+  195 E> 0x3864c144014e @   22 : 27 03             StaCurrentContextSlot [3]
+  493 S> 0x3864c1440150 @   24 : 23 04 00          LdaGlobal [4], [0]
+         0x3864c1440153 @   27 : cb                Star3
+  501 E> 0x3864c1440154 @   28 : 33 f6 05 02       GetNamedProperty r3, [5], [2]
+         0x3864c1440158 @   32 : cb                Star3
+         0x3864c1440159 @   33 : 0d 02             LdaSmi [2]
+  505 E> 0x3864c144015b @   35 : 35 f6 04          GetKeyedProperty r3, [4]
+         0x3864c144015e @   38 : cb                Star3
+  487 E> 0x3864c144015f @   39 : 69 f9 f6 06       CallUndefinedReceiver1 r0, r3, [6]
+         0x3864c1440163 @   43 : 0e                LdaUndefined
+  512 S> 0x3864c1440164 @   44 : b3                Return
+Constant pool (size = 6)
+0x3864c1440199: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 6
+           0: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+           1: 0x31d4c75efa51 <SharedFunctionInfo check>
+Start SharedFunctionInfo
+0x31d4c75efa51: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: 0x31d4c75efb61 <String[5]: #check>
+ - inferred name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: Declaration
+ - function_map_index: 217
+ - formal_parameter_count: 2
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c14401d9 <BytecodeArray[91]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 226
+ - start position: 240
+ - end position: 485
+ - scope info: 0x31d4c75efb11 <ScopeInfo FUNCTION_SCOPE>
+ - outer scope info: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+ - length: 1
+ - feedback_metadata: 0x31d4c75efb79: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 15
+ - create_closure_slot_count: 0
+ Slot #0 LoadProperty
+ Slot #2 CompareOp
+ Slot #3 LoadGlobalNotInsideTypeof
+ Slot #5 LoadProperty
+ Slot #7 Call
+ Slot #9 CompareOp
+ Slot #10 BinaryOp
+ Slot #11 Call
+ Slot #13 Call
+
+ - function_literal_id: 2
+ - unique_id: 844
+ - age: 0
+
+Start BytecodeArray
+Parameter count 2
+Register count 3
+Frame size 24
+  252 S> 0x3864c1440218 @    0 : 0b 03             Ldar a0
+         0x3864c144021a @    2 : 22 01             TestTypeOf #1
+         0x3864c144021c @    4 : a3 0d             JumpIfFalse [13] (0x3864c1440229 @ 17)
+  291 E> 0x3864c144021e @    6 : 33 03 00 00       GetNamedProperty a0, [0], [0]
+         0x3864c1440222 @   10 : ce                Star0
+         0x3864c1440223 @   11 : 0c                LdaZero
+  298 E> 0x3864c1440224 @   12 : 74 f9 02          TestEqualStrict r0, [2]
+         0x3864c1440227 @   15 : a3 15             JumpIfFalse [21] (0x3864c144023c @ 36)
+  311 S> 0x3864c1440229 @   17 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c144022c @   20 : cd                Star1
+  319 E> 0x3864c144022d @   21 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440231 @   25 : ce                Star0
+         0x3864c1440232 @   26 : 13 03             LdaConstant [3]
+         0x3864c1440234 @   28 : cc                Star2
+  319 E> 0x3864c1440235 @   29 : 65 f9 f8 f7 07    CallProperty1 r0, r1, r2, [7]
+  360 S> 0x3864c144023a @   34 : 0e                LdaUndefined
+  367 S> 0x3864c144023b @   35 : b3                Return
+  374 S> 0x3864c144023c @   36 : 19 02             LdaImmutableCurrentContextSlot [2]
+  388 E> 0x3864c144023e @   38 : b4 04             ThrowReferenceErrorIfHole [4]
+  384 E> 0x3864c1440240 @   40 : 74 03 09          TestEqualStrict a0, [9]
+         0x3864c1440243 @   43 : a3 1d             JumpIfFalse [29] (0x3864c1440260 @ 72)
+  402 S> 0x3864c1440245 @   45 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440248 @   48 : cd                Star1
+  410 E> 0x3864c1440249 @   49 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c144024d @   53 : ce                Star0
+         0x3864c144024e @   54 : 13 05             LdaConstant [5]
+         0x3864c1440250 @   56 : cc                Star2
+         0x3864c1440251 @   57 : 19 03             LdaImmutableCurrentContextSlot [3]
+  435 E> 0x3864c1440253 @   59 : b4 06             ThrowReferenceErrorIfHole [6]
+  433 E> 0x3864c1440255 @   61 : 3f f7 0a          Add r2, [10]
+         0x3864c1440258 @   64 : cc                Star2
+  410 E> 0x3864c1440259 @   65 : 65 f9 f8 f7 0b    CallProperty1 r0, r1, r2, [11]
+         0x3864c144025e @   70 : 93 13             Jump [19] (0x3864c1440271 @ 89)
+  457 S> 0x3864c1440260 @   72 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440263 @   75 : cd                Star1
+  465 E> 0x3864c1440264 @   76 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440268 @   80 : ce                Star0
+         0x3864c1440269 @   81 : 13 07             LdaConstant [7]
+         0x3864c144026b @   83 : cc                Star2
+  465 E> 0x3864c144026c @   84 : 65 f9 f8 f7 0d    CallProperty1 r0, r1, r2, [13]
+         0x3864c1440271 @   89 : 0e                LdaUndefined
+  484 S> 0x3864c1440272 @   90 : b3                Return
+Constant pool (size = 8)
+0x3864c14402b9: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 8
+           0: <unknown>
+           1: <unknown>
+           2: <unknown>
+           3: 0x31d4c75efaa9 <String[28]: #usage: node check.js <input>>
+           4: 0x31d4c75efa21 <String[6]: #SECRET>
+           5: 0x31d4c75efad9 <String[16]: #ACCESS GRANTED: >
+           6: 0x31d4c75efa39 <String[4]: #FLAG>
+           7: 0x31d4c75efaf9 <String[6]: #denied>
+Handler Table (size = 0)
+Source Position Table (size = 46)
+0x3864c1440279 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+
+End SharedFunctionInfo
+
+           2: 0x31d4c75efc79 <String[19]: #amber-7749-octarine>
+           3: 0x31d4c75efca1 <String[26]: #FLAG{jsc_round_trip_works}>
+           4: 0x31d4c75efcd1 <String[7]: #process>
+           5: 0x31d4c75efce9 <String[4]: #argv>
+Handler Table (size = 0)
+Source Position Table (size = 25)
+0x3864c1440169 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+End SharedFunctionInfo
+
+Start SharedFunctionInfo
+0x31d4c75efa51: [SharedFunctionInfo]
+ - map: <unknown>
+ - name: 0x31d4c75efb61 <String[5]: #check>
+ - inferred name: <unknown>
+ - kind: NormalFunction
+ - syntax kind: Declaration
+ - function_map_index: 217
+ - formal_parameter_count: 2
+ - expected_nof_properties: 2
+ - language_mode: sloppy
+ - trusted_function_data: 0x3864c14401d9 <BytecodeArray[91]>
+ - untrusted_function_data: -1
+ - code (from function_data): 0x156b1b841ec1 <Code BUILTIN InterpreterEntryTrampoline>
+ - script: 0x31d4c75efb99 <Script>
+ - function token position: 226
+ - start position: 240
+ - end position: 485
+ - scope info: 0x31d4c75efb11 <ScopeInfo FUNCTION_SCOPE>
+ - outer scope info: 0x31d4c75ef9b9 <ScopeInfo FUNCTION_SCOPE>
+ - length: 1
+ - feedback_metadata: 0x31d4c75efb79: [FeedbackMetadata]
+ - map: <unknown>
+ - slot_count: 15
+ - create_closure_slot_count: 0
+ Slot #0 LoadProperty
+ Slot #2 CompareOp
+ Slot #3 LoadGlobalNotInsideTypeof
+ Slot #5 LoadProperty
+ Slot #7 Call
+ Slot #9 CompareOp
+ Slot #10 BinaryOp
+ Slot #11 Call
+ Slot #13 Call
+
+ - function_literal_id: 2
+ - unique_id: 844
+ - age: 0
+
+Start BytecodeArray
+Parameter count 2
+Register count 3
+Frame size 24
+  252 S> 0x3864c1440218 @    0 : 0b 03             Ldar a0
+         0x3864c144021a @    2 : 22 01             TestTypeOf #1
+         0x3864c144021c @    4 : a3 0d             JumpIfFalse [13] (0x3864c1440229 @ 17)
+  291 E> 0x3864c144021e @    6 : 33 03 00 00       GetNamedProperty a0, [0], [0]
+         0x3864c1440222 @   10 : ce                Star0
+         0x3864c1440223 @   11 : 0c                LdaZero
+  298 E> 0x3864c1440224 @   12 : 74 f9 02          TestEqualStrict r0, [2]
+         0x3864c1440227 @   15 : a3 15             JumpIfFalse [21] (0x3864c144023c @ 36)
+  311 S> 0x3864c1440229 @   17 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c144022c @   20 : cd                Star1
+  319 E> 0x3864c144022d @   21 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440231 @   25 : ce                Star0
+         0x3864c1440232 @   26 : 13 03             LdaConstant [3]
+         0x3864c1440234 @   28 : cc                Star2
+  319 E> 0x3864c1440235 @   29 : 65 f9 f8 f7 07    CallProperty1 r0, r1, r2, [7]
+  360 S> 0x3864c144023a @   34 : 0e                LdaUndefined
+  367 S> 0x3864c144023b @   35 : b3                Return
+  374 S> 0x3864c144023c @   36 : 19 02             LdaImmutableCurrentContextSlot [2]
+  388 E> 0x3864c144023e @   38 : b4 04             ThrowReferenceErrorIfHole [4]
+  384 E> 0x3864c1440240 @   40 : 74 03 09          TestEqualStrict a0, [9]
+         0x3864c1440243 @   43 : a3 1d             JumpIfFalse [29] (0x3864c1440260 @ 72)
+  402 S> 0x3864c1440245 @   45 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440248 @   48 : cd                Star1
+  410 E> 0x3864c1440249 @   49 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c144024d @   53 : ce                Star0
+         0x3864c144024e @   54 : 13 05             LdaConstant [5]
+         0x3864c1440250 @   56 : cc                Star2
+         0x3864c1440251 @   57 : 19 03             LdaImmutableCurrentContextSlot [3]
+  435 E> 0x3864c1440253 @   59 : b4 06             ThrowReferenceErrorIfHole [6]
+  433 E> 0x3864c1440255 @   61 : 3f f7 0a          Add r2, [10]
+         0x3864c1440258 @   64 : cc                Star2
+  410 E> 0x3864c1440259 @   65 : 65 f9 f8 f7 0b    CallProperty1 r0, r1, r2, [11]
+         0x3864c144025e @   70 : 93 13             Jump [19] (0x3864c1440271 @ 89)
+  457 S> 0x3864c1440260 @   72 : 23 01 03          LdaGlobal [1], [3]
+         0x3864c1440263 @   75 : cd                Star1
+  465 E> 0x3864c1440264 @   76 : 33 f8 02 05       GetNamedProperty r1, [2], [5]
+         0x3864c1440268 @   80 : ce                Star0
+         0x3864c1440269 @   81 : 13 07             LdaConstant [7]
+         0x3864c144026b @   83 : cc                Star2
+  465 E> 0x3864c144026c @   84 : 65 f9 f8 f7 0d    CallProperty1 r0, r1, r2, [13]
+         0x3864c1440271 @   89 : 0e                LdaUndefined
+  484 S> 0x3864c1440272 @   90 : b3                Return
+Constant pool (size = 8)
+0x3864c14402b9: [TrustedFixedArray]
+ - map: <unknown>
+ - length: 8
+           0: <unknown>
+           1: <unknown>
+           2: <unknown>
+           3: 0x31d4c75efaa9 <String[28]: #usage: node check.js <input>>
+           4: 0x31d4c75efa21 <String[6]: #SECRET>
+           5: 0x31d4c75efad9 <String[16]: #ACCESS GRANTED: >
+           6: 0x31d4c75efa39 <String[4]: #FLAG>
+           7: 0x31d4c75efaf9 <String[6]: #denied>
+Handler Table (size = 0)
+Source Position Table (size = 46)
+0x3864c1440279 <Other heap object (TRUSTED_BYTE_ARRAY_TYPE)>
+
+End BytecodeArray
+End SharedFunctionInfo
