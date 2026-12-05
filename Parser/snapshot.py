@@ -99,8 +99,9 @@ class Walker:
       root_end / deferred_end / tail_start positions.
     """
 
-    def __init__(self, payload: bytes):
+    def __init__(self, payload: bytes, tag_size: int = TAG_SIZE):
         self.buf = payload
+        self.tag_size = tag_size
         self.pos = 0
         self.events = []
         self.objects = []
@@ -175,9 +176,21 @@ class Walker:
             name = "ApiReference" if b == 0x12 else "ExternalReference"
             self._event(start, name, f"[{idx}]", 1)
             return 1
-        if 0x14 <= b <= 0x16 or 0x1D <= b <= 0x21:
+        if 0x14 <= b <= 0x16:
+            if self.tag_size != 4:
+                raise SnapshotError(
+                    f"sandbox-only op 0x{b:02x} at {start}: build has no sandbox")
+            idx = self._u30()
+            names = {
+                0x14: "SandboxedApiReference",
+                0x15: "SandboxedExternalReference",
+                0x16: "SandboxedRawExternalReference",
+            }
+            self._event(start, names[b], f"[{idx}]", 1)
+            return 1
+        if 0x1D <= b <= 0x21:
             raise SnapshotError(
-                f"sandbox-only op 0x{b:02x} at {start}: build has no sandbox")
+                f"sandbox-only op 0x{b:02x} at {start}: unexpected in object-start")
         if 0x40 <= b <= 0x5F:
             self._event(start, "RootArrayConstants", f"[{b - 0x40}]", 1)
             return 1
@@ -269,7 +282,7 @@ class Walker:
                 continue
             if b == 0x11:
                 count = self._u30()
-                rstart, _ = self._raw(count * TAG_SIZE)
+                rstart, _ = self._raw(count * self.tag_size)
                 self._event(start, "VariableRawData",
                             f"words={count}", count)
                 self.events[-1]["raw_start"] = rstart
@@ -286,14 +299,45 @@ class Walker:
                 self._event(start, name, "", 0)
                 continue
             if b == 0x1E:
-                raise SnapshotError(
-                    f"kInitializeSelfIndirectPointer at {start}: no sandbox")
+                if self.tag_size != 4:
+                    raise SnapshotError(
+                        f"kInitializeSelfIndirectPointer at {start}: no sandbox")
+                self._event(start, "InitializeSelfIndirectPointer", "", 1)
+                current += 1
+                continue
             if b in (0x0F, 0x10):
                 raise SnapshotError(
                     f"embedder data op 0x{b:02x} at {start}: unsupported")
-            if b in (0x14, 0x15, 0x16, 0x1F, 0x20):
-                raise SnapshotError(
-                    f"sandbox/leap op 0x{b:02x} at {start}: unsupported")
+            if b in (0x14, 0x15, 0x16):
+                if self.tag_size != 4:
+                    raise SnapshotError(
+                        f"sandbox/leap op 0x{b:02x} at {start}: unsupported")
+                idx = self._u30()
+                names = {
+                    0x14: "SandboxedApiReference",
+                    0x15: "SandboxedExternalReference",
+                    0x16: "SandboxedRawExternalReference",
+                }
+                self._event(start, names[b], f"[{idx}]", 1)
+                current += 1
+                continue
+            if b == 0x1F:
+                if self.tag_size != 4:
+                    raise SnapshotError(
+                        f"kAllocateJSDispatchEntry at {start}: unsupported")
+                param_count = self._u30()
+                self.read_object()
+                self._event(start, "AllocateJSDispatchEntry", f"params={param_count}", 1)
+                current += 1
+                continue
+            if b == 0x20:
+                if self.tag_size != 4:
+                    raise SnapshotError(
+                        f"kJSDispatchEntry at {start}: unsupported")
+                idx = self._u30()
+                self._event(start, "JSDispatchEntry", f"[{idx}]", 1)
+                current += 1
+                continue
             if b == 0x19:
                 self._event(start, "RegisterPendingForwardRef", "", 1)
                 current += 1
@@ -304,7 +348,7 @@ class Walker:
                 continue
             if 0x60 <= b <= 0x7F:
                 count = b - 0x60 + 1
-                rstart, _ = self._raw(count * TAG_SIZE)
+                rstart, _ = self._raw(count * self.tag_size)
                 self._event(start, "FixedRawData", f"words={count}", count)
                 # stash raw span on the event for correlation
                 self.events[-1]["raw_start"] = rstart
@@ -358,25 +402,40 @@ class Walker:
             "deferred": deferred,
             "tail_start": tail_start,
             "total": total,
+            "tag_size": self.tag_size,
             "n_objects": len(self.objects),
             "n_backrefs": len(self.backrefs),
             "n_events": len(self.events),
         }
 
 
-def walk_payload(payload: bytes) -> tuple:
-    """Walk a payload; returns (walker, summary). Raises SnapshotError."""
-    w = Walker(payload)
-    summary = w.walk()
-    return w, summary
+def walk_payload(payload: bytes, tag_size=None) -> tuple:
+    """Walk a payload; returns (walker, summary). Raises SnapshotError.
+
+    When ``tag_size`` is None, tries 8-byte uncompressed slots (Node.js) first
+    and automatically falls back to 4-byte pointer-compressed slots (Electron/Chrome).
+    """
+    if tag_size is not None:
+        w = Walker(payload, tag_size=tag_size)
+        return w, w.walk()
+    first_err = None
+    for ts in (8, 4):
+        try:
+            w = Walker(payload, tag_size=ts)
+            return w, w.walk()
+        except SnapshotError as e:
+            if first_err is None:
+                first_err = e
+    raise first_err
 
 
 class SnapshotIndex:
     """Read-only structural query index over a walked V8 code-cache snapshot."""
 
-    def __init__(self, jsc_bytes: bytes):
+    def __init__(self, jsc_bytes: bytes, tag_size=None):
         self.payload = payload_of(jsc_bytes)
-        self.walker, self.summary = walk_payload(self.payload)
+        self.walker, self.summary = walk_payload(self.payload, tag_size=tag_size)
+        self.tag_size = self.walker.tag_size
         self.events = self.walker.events
         self.objects = self.walker.objects
         self._hot_cache = None
@@ -430,10 +489,18 @@ class SnapshotIndex:
             if not runs:
                 continue
             seg = self.payload[runs[0]["raw_start"]:runs[0]["raw_end"]]
-            if len(seg) >= 8 and seg[:4] == b"\x00\x00\x00\x00":
-                ln = struct.unpack_from("<I", seg, 4)[0]
-                if o["size"] == 2 + ln:
-                    cands.append(o)
+            if self.tag_size == 8:
+                if len(seg) >= 8 and seg[:4] == b"\x00\x00\x00\x00":
+                    ln = struct.unpack_from("<I", seg, 4)[0]
+                    if o["size"] == 2 + ln:
+                        cands.append(o)
+            else:
+                if len(seg) >= 4:
+                    word = struct.unpack_from("<I", seg, 0)[0]
+                    if (word & 1) == 0:
+                        ln = word >> 1
+                        if o["size"] == 2 + ln:
+                            cands.append(o)
         if len(cands) != 1:
             raise SnapshotError(
                 f"bytecode at {bc['start']}: {len(cands)} pool candidates"

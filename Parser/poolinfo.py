@@ -85,12 +85,13 @@ def _content_slots(rb, pool: dict) -> list:
 
 def describe_pool(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: Optional[int] = None) -> list:
     roots, contents = load_root_tables(version, ro_snapshot_checksum=ro_snapshot_checksum)
+    tag_size = getattr(rb, "tag_size", 8)
     hot_ids = None
     slots: list = []
     for ev in _content_slots(rb, pool):
         op = ev["op"]
         if op in ("FixedRawData", "VariableRawData") and "raw_start" in ev:
-            slots.extend([("raw", ev["raw_start"] + i * 8)
+            slots.extend([("raw", ev["raw_start"] + i * tag_size)
                           for i in range(ev["slots"])])
         elif op in ("FixedRepeatRoot", "VariableRepeatRoot"):
             m = re.search(r"root=(\d+)", ev["detail"])
@@ -114,10 +115,11 @@ def describe_pool(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: 
                     "IndirectPointerPrefix", "ResolvePendingForwardRef",
                     "Synchronize", "Nop"):
             pass
-        elif op == "RegisterPendingForwardRef":
-            slots.append(("pending",))
-        elif op == "ClearedWeakReference":
-            slots.append(("cleared",))
+        elif op in ("RegisterPendingForwardRef", "ClearedWeakReference",
+                    "InitializeSelfIndirectPointer", "SandboxedApiReference",
+                    "SandboxedExternalReference", "SandboxedRawExternalReference",
+                    "AllocateJSDispatchEntry", "JSDispatchEntry"):
+            slots.append(("special",))
         else:
             raise ValueError(f"unexpected pool content op {op}")
 
@@ -138,12 +140,18 @@ def _describe_slot(rb, pool, slot, payload, roots, contents):
     if kind == "roref":
         return f"<ro-heap [{slot[1]}]>"
     if kind == "raw":
-        word = struct.unpack_from("<Q", payload, slot[1])[0]
-        if word & 1 == 0:
-            # 64-bit V8 without pointer compression stores signed 32-bit Smis
-            # in the upper 32 bits (kSmiTagSize=1, kSmiShiftSize=31).
-            smi_val = struct.unpack_from("<i", payload, slot[1] + 4)[0]
-            return f"<smi {smi_val}>"
+        tag_size = getattr(rb, "tag_size", 8)
+        if tag_size == 4:
+            word = struct.unpack_from("<i", payload, slot[1])[0]
+            if word & 1 == 0:
+                return f"<smi {word >> 1}>"
+        else:
+            word = struct.unpack_from("<Q", payload, slot[1])[0]
+            if word & 1 == 0:
+                # 64-bit V8 without pointer compression stores signed 32-bit Smis
+                # in the upper 32 bits (kSmiTagSize=1, kSmiShiftSize=31).
+                smi_val = struct.unpack_from("<i", payload, slot[1] + 4)[0]
+                return f"<smi {smi_val}>"
         return None
     if kind in ("backref", "object"):
         if kind == "backref":
@@ -171,6 +179,11 @@ def _describe_object(rb, obj: dict, roots, contents):
         except ValueError:
             return None
         return _fmt_string(length, text)
+    if name == "heap_number_map":
+        runs = rb.raw_runs(obj)
+        if runs and runs[0]["raw_end"] - runs[0]["raw_start"] >= 8:
+            val = struct.unpack_from("<d", rb.payload, runs[0]["raw_start"])[0]
+            return f"<HeapNumber {val!r}>"
     return f"[{name}]"
 
 

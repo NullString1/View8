@@ -125,6 +125,50 @@ class TestPoolInfo(unittest.TestCase):
         val, pos = get_uint30(buf, 0)
         self.assertEqual((val, pos), (42, 1))
 
+    def test_pointer_compressed_snapshot_and_heap_number(self):
+        import struct
+        from Parser.snapshot import SnapshotIndex, encode_uint30
+        from Parser.poolinfo import describe_pool
+
+        # Build a synthetic pointer-compressed (tag_size=4) .jsc payload:
+        # Root Trusted object (BytecodeArray, 4 slots):
+        #   map: RootArrayConstants[12] (0x4C)
+        #   slot 1: InitializeSelfIndirectPointer (0x1E) -> triggers tag_size=4 auto-detect
+        #   slot 2: nested FixedArray pool (4 slots: map + len=2 Smi + Smi(-7) + HeapNumber(3.5))
+        #   slot 3: FixedRawData(1 word = 4 bytes) containing bytecode b"\x0e\xb3\x00\x00"
+        heap_num = (
+            bytes([0x01]) + encode_uint30(3)  # Old space, 3 slots (map + 2*4B double)
+            + bytes([0x40 + 25])              # RootArrayConstants[25] = heap_number_map
+            + bytes([0x61])                   # FixedRawData(2 words = 8 bytes)
+            + struct.pack("<d", 3.5)
+        )
+        pool_obj = (
+            bytes([0x01]) + encode_uint30(4)  # Old space, 4 slots (map + len + 2 entries)
+            + bytes([0x40 + 12])              # RootArrayConstants[12] = fixed_array_map
+            + bytes([0x61])                   # FixedRawData(2 words = 8 bytes): [len=2 Smi, Smi(-7)]
+            + struct.pack("<i", 2 << 1)
+            + struct.pack("<i", (-7) << 1)
+            + heap_num
+        )
+        bc_obj = (
+            bytes([0x03]) + encode_uint30(4)  # Trusted space, 4 slots
+            + bytes([0x40 + 12])              # map
+            + bytes([0x1E])                   # InitializeSelfIndirectPointer (sandbox-only)
+            + pool_obj                        # direct child FixedArray pool
+            + bytes([0x60]) + b"\x0e\xb3\x00\x00"  # FixedRawData(1 word = 4 bytes)
+        )
+        payload = bc_obj + bytes([0x0B])      # kSynchronize
+        header = (
+            struct.pack("<7I", 0xC0DE0689, 0xDC338CFA, 10, 0, 0x4BE86E94, len(payload), 0)
+            + b"\x00" * 4
+        )
+        idx = SnapshotIndex(header + payload)
+        self.assertEqual(idx.tag_size, 4)
+        _, found_bc = idx.bc_object_for_stream(b"\x0e\xb3")
+        found_pool = idx.pool_of_bc(found_bc)
+        entries = describe_pool(idx, found_pool, "13.6.233.17", ro_snapshot_checksum=0x4BE86E94)
+        self.assertEqual(entries, [(0, "<smi -7>"), (1, "<HeapNumber 3.5>")])
+
     def test_clean_pool_value_roots(self):
         self.assertEqual(clean_pool_value('<root: console_string = "console">'), '"console"')
         self.assertEqual(clean_pool_value('<root: process_string = "process">'), '"process"')
