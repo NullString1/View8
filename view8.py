@@ -68,11 +68,12 @@ def decompile(all_functions):
 
 
 def propagate_global_scope(all_func, verbosity=0):
-    if replace_global_scope(all_func, verbosity):
-        if verbosity:
-            print("Replace global scope done.")
-        return True
-    return False
+    from Simplify.function_context_stack import function_context_stack
+    changed = bool(replace_global_scope(all_func, verbosity))
+    renamed = function_context_stack.apply_context_var_names(all_func)
+    if verbosity and (changed or renamed):
+        print(f"Replace global scope done (renamed {renamed} context slots).")
+    return changed or bool(renamed)
 
 
 def decompile_dump(

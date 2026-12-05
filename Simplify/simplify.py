@@ -277,12 +277,22 @@ class SimplifyCode:
         # Allocate stable IDs first; parent edges are filled after dataflow.
         context_opcodes = []
         for index in actual_indexes:
-            opcode, _ = self._parse_instruction(self.code[index].v8_instruction)
+            opcode, args = self._parse_instruction(self.code[index].v8_instruction)
             if opcode in {
                 "CreateFunctionContext", "CreateBlockContext", "CreateCatchContext",
                 "CreateEvalContext", "CreateWithContext"
             }:
-                self.context_id_by_line[index] = function_context_stack.add_new_context(0)
+                ctx_id = function_context_stack.add_new_context(0)
+                self.context_id_by_line[index] = ctx_id
+                scope_names_map = getattr(self.sfi, "scope_info_names", None)
+                if scope_names_map and args:
+                    # CreateCatchContext has (reg, [pool_idx]); others have ([pool_idx], ...)
+                    pool_arg = args[1] if opcode == "CreateCatchContext" and len(args) > 1 else args[0]
+                    m = re.match(r"^\[(\d+)\]$", pool_arg)
+                    if m:
+                        names = scope_names_map.get(int(m.group(1)))
+                        if names:
+                            function_context_stack.set_context_var_names(ctx_id, names)
             if opcode in {
                 "CreateFunctionContext", "CreateBlockContext", "CreateCatchContext",
                 "CreateEvalContext", "CreateWithContext", "PushContext", "PopContext"
