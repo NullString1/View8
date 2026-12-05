@@ -175,6 +175,91 @@ def _describe_slot(rb, pool, slot, payload, roots, contents, _depth: int = 0):
     return None
 
 
+def decode_scope_info(rb, obj: dict, roots, contents) -> Optional[list]:
+    """Decode context-local variable names from a V8 ScopeInfo snapshot object.
+
+    In V8 ScopeInfo:
+      slot[0]: flags (Smi)
+      slot[1]: parameter_count (Smi)
+      slot[2]: context_local_count (Smi)
+      slot[3..]: optional start/end position Smis, followed by context_local_count
+                 variable name strings (which live at Context slots 2, 3, ...).
+    """
+    try:
+        slots = _extract_slots(rb, obj)
+    except Exception:
+        return None
+    if len(slots) < 3:
+        return None
+    payload = bytes(rb.payload)
+
+    def _as_smi(idx: int) -> Optional[int]:
+        if idx >= len(slots):
+            return None
+        d = _describe_slot(rb, obj, slots[idx], payload, roots, contents)
+        if d and d.startswith("<smi "):
+            m = re.match(r"^<smi\s+(-?\d+)>$", d)
+            if m:
+                return int(m.group(1))
+        return None
+
+    local_count = _as_smi(2)
+    if local_count is None or local_count <= 0 or local_count > 1024:
+        return None
+
+    # Skip optional position_info Smis (slots 3 and 4) before the variable names
+    pos = 3
+    while pos < len(slots) and slots[pos][0] == "raw":
+        pos += 1
+
+    names = []
+    for i in range(local_count):
+        if pos + i >= len(slots):
+            break
+        d = _describe_slot(rb, obj, slots[pos + i], payload, roots, contents)
+        if d is None:
+            names.append(None)
+            continue
+        cleaned = clean_pool_value(d)
+        if cleaned.startswith('"') and cleaned.endswith('"'):
+            try:
+                var_name = json.loads(cleaned)
+            except ValueError:
+                var_name = cleaned[1:-1]
+            names.append(var_name if is_valid_js_identifier(var_name) else None)
+        else:
+            names.append(None)
+    return names if any(names) else None
+
+
+def extract_scope_info_names(rb, pool: dict, version: Optional[str], ro_snapshot_checksum: Optional[int] = None) -> Dict[int, list]:
+    """Return ``{const_pool_index: [var_name_for_slot_2, ...]}`` for ScopeInfo entries in pool."""
+    roots, contents = load_root_tables(version, ro_snapshot_checksum=ro_snapshot_checksum)
+    try:
+        slots = _extract_slots(rb, pool)
+    except Exception:
+        return {}
+    result: Dict[int, list] = {}
+    for j, s in enumerate(slots[1:]):
+        if s[0] not in ("backref", "object"):
+            continue
+        if s[0] == "backref":
+            target = next((o for o in rb.objects if o["backref"] == s[1]), None)
+        else:
+            target = next((o for o in rb.objects if o["start"] == s[1]), None)
+        if target is None:
+            continue
+        try:
+            _, rid = rb.map_root(target)
+        except Exception:
+            continue
+        if roots.get(str(rid)) == "scope_info_map":
+            names = decode_scope_info(rb, target, roots, contents)
+            if names:
+                result[j] = names
+    return result
+
+
 def _decode_bigint(rb, obj: dict) -> Optional[str]:
     runs = rb.raw_runs(obj)
     if not runs:
@@ -447,7 +532,11 @@ def enrich_functions_from_jsc(
             isinstance(val, str) and val.strip() == "<unknown>"
             for val in sfi.const_pool
         )
-        if not has_unknown:
+        has_ctx_create = any(
+            line.v8_instruction and "Create" in line.v8_instruction and "Context" in line.v8_instruction
+            for line in sfi.code
+        )
+        if not has_unknown and not has_ctx_create:
             continue
 
         raw_bytes_list = []
@@ -468,6 +557,11 @@ def enrich_functions_from_jsc(
                 continue
             pool_obj = rb.pool_of_bc(bc_obj)
             if not pool_obj:
+                continue
+            scope_names = extract_scope_info_names(rb, pool_obj, resolved_version, ro_snapshot_checksum=ro_chk)
+            if scope_names:
+                sfi.scope_info_names = scope_names
+            if not has_unknown:
                 continue
             entries = describe_pool(rb, pool_obj, resolved_version, ro_snapshot_checksum=ro_chk)
             for idx, desc in entries:

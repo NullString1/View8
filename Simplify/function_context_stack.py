@@ -1,13 +1,50 @@
+import re
+
+
 class ContextStack:
     def __init__(self):
         self.last_context_id = 0
         self.context_stack = {}
         self.function_name_context = {}
+        self.context_var_names = {}
 
     def reset(self):
         self.last_context_id = 0
         self.context_stack = {}
         self.function_name_context = {}
+        self.context_var_names = {}
+
+    def set_context_var_names(self, context_id: int, names: list):
+        """Record ScopeInfo context-local names (slot 2 + i -> name) for context_id."""
+        slot_map = self.context_var_names.setdefault(context_id, {})
+        for i, var_name in enumerate(names):
+            if var_name:
+                slot_map[2 + i] = var_name
+
+    def apply_context_var_names(self, all_functions: dict) -> int:
+        """Replace ``Scope[ctx][slot]`` with recovered ScopeInfo variable names."""
+        if not self.context_var_names:
+            return 0
+        pattern = re.compile(r"Scope\[(\d+)\]\[(\d+)\]")
+        count = 0
+
+        def _repl(match):
+            nonlocal count
+            ctx_id = int(match.group(1))
+            slot_idx = int(match.group(2))
+            name = self.context_var_names.get(ctx_id, {}).get(slot_idx)
+            if name:
+                count += 1
+                return name
+            return match.group(0)
+
+        for sfi in all_functions.values():
+            if not sfi.code:
+                continue
+            for line in sfi.code:
+                if line.decompiled and "Scope[" in line.decompiled:
+                    line.decompiled = pattern.sub(_repl, line.decompiled)
+        return count
 
     def add_new_context(self, current):
         self.last_context_id += 1
