@@ -40,11 +40,11 @@ class TestView8Header(unittest.TestCase):
         fixture = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check.jsc"
         if os.path.exists(fixture):
             h = read_header_from_file(fixture)
-            info = find_version_info(h)
+            info = find_version_info(h, online=False)
             self.assertEqual(info["v8"], "13.6.233.17")
             self.assertIn("v24", info["node"])
             self.assertIn("v35", info["electron"])
-            self.assertTrue(detect_and_print_version(fixture))
+            self.assertTrue(detect_and_print_version(fixture, online=False))
 
 
 class TestPoolInfo(unittest.TestCase):
@@ -121,6 +121,9 @@ class TestEndToEndDecompilation(unittest.TestCase):
         fixture = "/mdata/NS/Projects/jsc-edit/tests/fixtures/check.jsc"
         if not os.path.exists(fixture):
             self.skipTest("check.jsc fixture not found")
+        from Parser.parse_v8cache import find_d8_binary
+        if not find_d8_binary():
+            self.skipTest("no d8 binary available on PATH")
         from view8 import disassemble, decompile
         all_func = disassemble(fixture, False, None)
         self.assertGreater(len(all_func), 0)

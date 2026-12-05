@@ -242,7 +242,7 @@ def _resolve_jsc_version(jsc_bytes: bytes, explicit_version: Optional[str]) -> T
                 if db_hit:
                     detected_version = db_hit["v8"]
             if not detected_version:
-                info = find_version_info(hdr)
+                info = find_version_info(hdr, online=False)
                 if info.get("confidence") == "exact":
                     detected_version = info["v8"]
     except ValueError:

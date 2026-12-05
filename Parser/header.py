@@ -232,30 +232,9 @@ def find_version_info(
     online: bool = True,
 ) -> Dict[str, str]:
     """Resolve V8, Node.js, and Electron versions from a decoded .jsc header."""
-    from Parser.tables_db import lookup_version_by_hash, lookup_version_by_ro_checksum
-
-    ro_chk = header.get("ro_snapshot_checksum")
-    if isinstance(ro_chk, int):
-        db_hit = lookup_version_by_ro_checksum(ro_chk)
-        if db_hit:
-            return {
-                "v8": db_hit["v8"],
-                "node": db_hit["node"],
-                "electron": db_hit["electron"],
-                "confidence": "exact",
-            }
-
     ver_hash = header.get("version_hash")
-    if isinstance(ver_hash, int):
-        db_hit = lookup_version_by_hash(ver_hash)
-        if db_hit:
-            return {
-                "v8": db_hit["v8"],
-                "node": db_hit["node"],
-                "electron": db_hit["electron"],
-                "confidence": "exact",
-            }
 
+    if isinstance(ver_hash, int):
         # 1. Exact hash match against online Node.js + Electron release indexes
         if online:
             matched_v8: Optional[str] = None

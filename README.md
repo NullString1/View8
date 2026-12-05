@@ -74,14 +74,16 @@ function func_check_0x1338ca92fa49(a0)
 
 ## Key Improvements
 
-1. **Pure Python Header Parsing & Cross-Platform Support**:
+1. **Pure Python Header Parsing & Dynamic Version Detection**:
    - Native Python decoder (`Parser/header.py`) for both legacy (24-byte) and modern (28/32-byte) `.jsc` headers.
+   - Computes V8's `Version::Hash()` algorithm (64-bit & 32-bit, forward & reverse fold orders) to match **any** V8 version hash against official Node.js and Electron release indexes using only Python's standard library (with an offline fallback table).
    - Removed Windows-only `VersionDetector.exe` requirement; works seamlessly across Linux, macOS, and Windows.
-   - Flexible disassembler CLI options: `--d8`, `--d8-dir`, and `--node` with automatic PATH / directory scanning.
+   - Cross-platform disassembler options: `--d8` and `--d8-dir` with automatic PATH / directory scanning.
 
-2. **Constant Pool & Root Table Enrichment**:
-   - Automatically resolves `<unknown>` pool slots using snapshot bytecode deserialization and root table lookup (`Parser/poolinfo.py`, `Parser/root_tables.json`).
-   - Identifies runtime globals (`console`, `process`, `Math`), read-only heap strings (`log`, `length`), and oddballs (`undefined`, `null`, `true`, `false`, `NaN`).
+2. **Offline SQLite Constant Pool & Read-Only Heap Enrichment**:
+   - Automatically resolves `<unknown>` pool slots using pure-Python V8 snapshot walking (`Parser/snapshot.py`) and an indexed SQLite lookup DB (`Parser/v8_tables.db`, `Parser/tables_db.py`) keyed by `v8_version` and `ro_snapshot_checksum`.
+   - Resolves runtime globals (`console`, `process`, `Math`), Read-Only Heap strings (`log`, `length`), inline strings, Smis, and oddballs (`undefined`, `null`, `true`, `false`) **completely offline with zero Node.js execution**.
+   - Includes `scripts/update_v8_db.py` to populate new V8/Node.js releases safely offline via `node --trace-deserialization -e ""`.
 
 3. **Accurate SFI Function Name Resolution**:
    - Resolves actual function names from `[SharedFunctionInfo]` metadata and string pools (e.g. `check`, `alpha`, `beta`) rather than generic `func_unknown_<address>`.
@@ -94,27 +96,18 @@ function func_check_0x1338ca92fa49(a0)
 
 ---
 
-## Requirements & Node.js V8 Version Matching
+## Requirements
 
-### Base Requirements
 - **Python 3.8+** (Standard Library only; no `pip` dependencies required).
-- A compatible **`d8` binary** or V8 disassembler matching target versions (e.g. V8 9.x, 10.x, 11.x, 12.x, 13.x).
+- A compatible **`d8` binary** or V8 disassembler when decompiling raw `.jsc` files directly (not needed for `-f disassembled` or `decompile_dump()`).
 
-### Node.js Oracle & Strict V8 Version Matching
-While header decoding, root table lookup, function name discovery, and code simplification work natively in Python without Node, **resolving arbitrary read-only heap strings** relies on a Node.js deserialization oracle:
+### Updating the Offline V8 Lookup Database
 
-- **Which feature uses Node?**
-  - Resolving opaque read-only heap string content (e.g. converting `<ro-heap [0,61616]>` into `"log"`) via runtime deserialization tracing (`--trace-deserialization`).
-- **Strict V8 Version Requirement:**
-  - The Node.js binary **must be built with the exact same major/minor V8 version** as the target `.jsc` bytecode. V8's internal read-only heap allocations and chunk offsets vary between engine releases.
-  - **Version Reference**:
-    - **V8 13.6.x** bytecode &rarr; requires **Node.js v24.x** (V8 13.6).
-    - **V8 11.3.x** bytecode &rarr; requires **Node.js v20.x** (V8 11.3).
-    - **V8 10.2.x** bytecode &rarr; requires **Node.js v18.x** (V8 10.2).
-    - **V8 9.4.x** bytecode &rarr; requires **Node.js v16.x** (V8 9.4).
-- **Graceful Fallback**:
-  - If a matching Node binary is absent or has a mismatched V8 version, View8 automatically falls back to static root tables and snapshot parsing without crashing, leaving readable `<ro-heap [chunk,offset]>` references.
-  - You can pass a specific Node binary via `--node /path/to/node`.
+To add Read-Only Heap strings for another official Node.js release (without ever loading or executing untrusted `.jsc` files):
+
+```bash
+python3 scripts/update_v8_db.py --from-node /path/to/node
+```
 
 ---
 
@@ -127,13 +120,13 @@ While header decoding, root table lookup, function name discovery, and code simp
 - `--input_format`, `-f`: `raw` (default), `disassembled`, or `serialized`.
 - `--export_format`, `-e`: `decompiled` (default), `v8_opcode`, `translated`, `serialized`.
 - `--d8`: Path to `d8` executable.
-- `--d8-dir`: Directory containing versioned `d8` binaries (auto-selected by version).
-- `--node`: Path to `node` executable (must match target V8 version for read-only heap oracle).
+- `--d8-dir`: Directory containing versioned `d8` binaries.
+- `--jsc`: Path to `.jsc` file for constant pool enrichment when `--input_format disassembled` is used.
 - `--path`, `-p`: Path to custom disassembler binary.
 - `--scope`: Propagate scope arguments (default: `1`).
 - `--normalize`: Rebase address-based function names deterministically.
 - `--normalize-map [CSV]`: Output CSV mapping original names to normalized names.
-- `--detect-version`, `-V`: Detect V8 version, matching Node.js release, and Electron release from input JSC file and exit.
+- `--detect-version`, `-V`: Detect V8, Node.js, and Electron versions from input `.jsc` file and exit.
 - `--tree`, `-t`: Export as hierarchical directory tree starting from root function.
 
 ### Quick Start
@@ -142,14 +135,14 @@ While header decoding, root table lookup, function name discovery, and code simp
 # Detect V8, Node.js, and Electron versions from a .jsc file and exit
 python3 view8.py --inp app.jsc --detect-version
 
-# Decompile a .jsc file directly (using auto-detected d8/node)
+# Decompile a .jsc file directly (using auto-detected d8)
 python3 view8.py --inp app.jsc --out app.decompiled.js
 
-# Decompile using a specific d8 and matching Node.js binary
-python3 view8.py --inp app.jsc --d8 /path/to/d8-13.6 --node /path/to/node-v24 --out app.decompiled.js
+# Decompile using a specific d8 binary
+python3 view8.py --inp app.jsc --d8 /path/to/d8-13.6 --out app.decompiled.js
 
-# Decompile an already disassembled dump
-python3 view8.py --inp dump.txt --input_format disassembled --out app.decompiled.js
+# Decompile an already disassembled dump (with optional .jsc pool enrichment)
+python3 view8.py --inp dump.txt --input_format disassembled --jsc app.jsc --out app.decompiled.js
 ```
 
 ---

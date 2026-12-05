@@ -68,36 +68,6 @@ def _open_readonly(db_path: Optional[str] = None) -> Optional[sqlite3.Connection
         return sqlite3.connect(path)
 
 
-def lookup_version_by_hash(version_hash: int, db_path: Optional[str] = None) -> Optional[dict]:
-    """Look up V8/Node/Electron metadata by 32-bit version_hash."""
-    conn = _open_readonly(db_path)
-    if conn is None:
-        return None
-    try:
-        row = conn.execute(
-            """
-            SELECT v8_version, version_hash, ro_snapshot_checksum,
-                   node_version, electron_version, layout
-            FROM versions
-            WHERE version_hash = ?
-            LIMIT 1
-            """,
-            (version_hash & 0xFFFFFFFF,),
-        ).fetchone()
-        if not row:
-            return None
-        return {
-            "v8": row[0],
-            "hash": row[1],
-            "ro_snapshot_checksum": row[2],
-            "node": row[3] or "Unknown",
-            "electron": row[4] or "Unknown",
-            "layout": row[5] or "modern",
-        }
-    finally:
-        conn.close()
-
-
 def lookup_version_by_ro_checksum(ro_checksum: int, db_path: Optional[str] = None) -> Optional[dict]:
     """Look up V8/Node/Electron metadata by 32-bit ro_snapshot_checksum."""
     conn = _open_readonly(db_path)
