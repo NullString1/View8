@@ -369,3 +369,139 @@ def walk_payload(payload: bytes) -> tuple:
     w = Walker(payload)
     summary = w.walk()
     return w, summary
+
+
+class SnapshotIndex:
+    """Read-only structural query index over a walked V8 code-cache snapshot."""
+
+    def __init__(self, jsc_bytes: bytes):
+        self.payload = payload_of(jsc_bytes)
+        self.walker, self.summary = walk_payload(self.payload)
+        self.events = self.walker.events
+        self.objects = self.walker.objects
+        self._hot_cache = None
+
+    def find_blob(self, blob: bytes) -> int:
+        """Unique payload offset of blob. Raises SnapshotError on 0 or 2+ hits."""
+        first = self.payload.find(blob)
+        if first < 0:
+            raise SnapshotError(f"blob ({len(blob)} bytes) not found")
+        if self.payload.find(blob, first + 1) >= 0:
+            raise SnapshotError(f"blob ({len(blob)} bytes) is ambiguous")
+        return first
+
+    def enclosing_object(self, pos: int, end: int) -> dict:
+        """Smallest object span containing [pos, end)."""
+        cands = [o for o in self.objects if o["start"] <= pos and end <= o["end"]]
+        if not cands:
+            raise SnapshotError(f"no object contains [{pos},{end})")
+        return min(cands, key=lambda o: o["end"] - o["start"])
+
+    def raw_runs(self, obj: dict) -> list:
+        """Fixed/VariableRawData events strictly inside obj, in order."""
+        return [
+            ev for ev in self.events
+            if ev["op"] in ("FixedRawData", "VariableRawData")
+            and "raw_start" in ev
+            and obj["start"] <= ev["pos"]
+            and ev["end"] <= obj["end"]
+        ]
+
+    def direct_children(self, obj: dict) -> list:
+        """Objects nested directly in obj (no intermediate container)."""
+        nested = [
+            o for o in self.objects
+            if obj["start"] < o["start"] and o["end"] <= obj["end"]
+        ]
+        out = [
+            c for c in nested
+            if not any(
+                o is not c and o["start"] < c["start"] and c["end"] <= o["end"]
+                for o in nested
+            )
+        ]
+        return sorted(out, key=lambda o: o["start"])
+
+    def pool_of_bc(self, bc: dict) -> dict:
+        """The const-pool FixedArray nested directly in a BytecodeArray object."""
+        cands = []
+        for o in self.direct_children(bc):
+            runs = self.raw_runs(o)
+            if not runs:
+                continue
+            seg = self.payload[runs[0]["raw_start"]:runs[0]["raw_end"]]
+            if len(seg) >= 8 and seg[:4] == b"\x00\x00\x00\x00":
+                ln = struct.unpack_from("<I", seg, 4)[0]
+                if o["size"] == 2 + ln:
+                    cands.append(o)
+        if len(cands) != 1:
+            raise SnapshotError(
+                f"bytecode at {bc['start']}: {len(cands)} pool candidates"
+            )
+        return cands[0]
+
+    def bc_object_for_stream(self, stream: bytes) -> tuple:
+        """Return (blob_pos, bytecode_object) for a bytecode instruction stream."""
+        blob = self.find_blob(stream)
+        obj = self.enclosing_object(blob, blob + len(stream))
+        if obj["space"] != "Trusted":
+            raise SnapshotError("stream not in a Trusted (bytecode) object")
+        return blob, obj
+
+    def hot_identities(self) -> dict:
+        """Map HotObject event pos -> ('backref', idx) | ('root', id), cached."""
+        if self._hot_cache is not None:
+            return self._hot_cache
+        q = [None] * 8
+        qi = 0
+        out = {}
+
+        def add(entry):
+            nonlocal qi
+            q[qi] = entry
+            qi = (qi + 1) & 7
+
+        for ev in sorted(self.events, key=lambda e: e["pos"]):
+            if ev["op"] == "Backref":
+                add(("backref", int(ev["detail"][1:-1])))
+            elif ev["op"] == "RootArray":
+                add(("root", int(ev["detail"][1:-1])))
+            elif ev["op"] == "HotObject":
+                i = int(ev["detail"][1:-1])
+                if q[i] is None:
+                    raise SnapshotError(
+                        f"HotObject at {ev['pos']} resolves to empty slot"
+                    )
+                out[ev["pos"]] = q[i]
+        self._hot_cache = out
+        return out
+
+    def _obj_by_backref(self, idx: int) -> dict:
+        for o in self.objects:
+            if o["backref"] == idx:
+                return o
+        raise SnapshotError(f"no object with backref {idx}")
+
+    def map_root(self, obj: dict, _seen=None) -> tuple:
+        """Resolve an object's map to ('root', id), following Backref/HotObject."""
+        _seen = _seen or set()
+        if obj["start"] in _seen:
+            raise SnapshotError("map cycle")
+        _seen.add(obj["start"])
+        b = self.payload[obj["map_start"]]
+        if 0x40 <= b <= 0x5F:
+            return ("root", b - 0x40)
+        if b == 0x07:
+            v, _ = get_uint30(self.payload, obj["map_start"] + 1)
+            return ("root", v)
+        if 0x90 <= b <= 0x97:
+            kind, val = self.hot_identities()[obj["map_start"]]
+            if kind == "root":
+                return ("root", val)
+            return self.map_root(self._obj_by_backref(val), _seen)
+        if b == 0x04:
+            v, _ = get_uint30(self.payload, obj["map_start"] + 1)
+            return self.map_root(self._obj_by_backref(v), _seen)
+        raise SnapshotError(
+            f"map op 0x{b:02x} at {obj['map_start']}: cannot resolve type"
+        )

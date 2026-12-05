@@ -310,8 +310,8 @@ def enrich_functions_from_jsc(
     ro_strings = load_ro_heap_strings(ro_chk)
 
     try:
-        from Parser.rebuilder import Rebuilder
-        rb = Rebuilder(jsc_bytes)
+        from Parser.snapshot import SnapshotIndex
+        rb = SnapshotIndex(jsc_bytes)
     except Exception:
         return
 
