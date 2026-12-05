@@ -326,22 +326,7 @@ def main():
             print(f"Error: could not build tree from root '{tree_root}'.")
             return
 
-        if args.nested:
-            from Parser.shared_function_info import export_nested_functions
-            nested_out = export_nested_functions(
-                all_func,
-                export_v8code=export_v8,
-                export_translated=export_translated,
-                export_decompiled=export_decompiled,
-            )
-            if args.out:
-                print(f"Exporting nested output to file {args.out}")
-                with open(args.out, 'w', encoding="utf-8") as f:
-                    f.write(nested_out)
-                    f.write("\n")
-            else:
-                print(nested_out)
-        elif args.out:
+        if args.out:
             inline_depth = args.inline_depth
             include_branch_roots = False
 
@@ -367,7 +352,22 @@ def main():
             print("Done.")
             return 
 
-    if args.out:
+    if args.nested:
+        from Parser.shared_function_info import export_nested_functions
+        nested_out = export_nested_functions(
+            all_func,
+            export_v8code='v8_opcode' in args.export_format,
+            export_translated='translated' in args.export_format,
+            export_decompiled='decompiled' in args.export_format,
+        )
+        if args.out:
+            print(f"Exporting nested output to file {args.out}")
+            with open(args.out, 'w', encoding="utf-8") as f:
+                f.write(nested_out)
+                f.write("\n")
+        else:
+            print(nested_out)
+    elif args.out:
         export_to_file(args.out, all_func, args.export_format, funcs_to_include, funcs_to_exclude)
     print(f"Done.")
 
