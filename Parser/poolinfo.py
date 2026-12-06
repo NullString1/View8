@@ -408,10 +408,10 @@ def clean_pool_value(raw_str: str) -> str:
     if m:
         return m.group(1)
 
-    # BigInt: <BigInt 123> -> "123n"
-    m = re.match(r"^<BigInt\s+(-?\d+)>$", raw_str)
+    # BigInt: <BigInt 123> or truncated <BigInt ...123> -> "123n"
+    m = re.match(r"^<BigInt\s+(-?)(?:\.\.\.)?(\d+)>$", raw_str)
     if m:
-        return f"{m.group(1)}n"
+        return f"{m.group(1)}{m.group(2)}n"
 
     # Regular strings: <String[N]: #...> (or two-byte u#...) and
     # non-internalized <String[N]: "..."> (or u"...").
@@ -430,6 +430,14 @@ def clean_pool_value(raw_str: str) -> str:
             return json.dumps(json.loads(f'"{inner}"'))
         except ValueError:
             return json.dumps(inner)
+    # Truncated V8 ShortPrint strings missing a closing `>` (e.g. large strings
+    # containing control characters or cut off mid-output).
+    m = re.match(r'^<String\[\d+\]:\s*[uc]?[#"]?(.*)', raw_str, re.DOTALL)
+    if m:
+        inner = m.group(1)
+        if inner.endswith(">"):
+            inner = inner[:-1]
+        return json.dumps(inner)
 
     # Oddball / root / ro-heap values
     if raw_str.startswith("<root: ") or raw_str.startswith("<ro-heap "):

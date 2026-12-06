@@ -305,13 +305,37 @@ class SharedFunctionInfo:
                         text = indent + call_expr
             line.decompiled = text
 
+        def _paren_balance(expr: str) -> int:
+            bal = 0
+            quote = None
+            esc = False
+            for ch in expr:
+                if esc:
+                    esc = False
+                elif quote is not None:
+                    if ch == "\\":
+                        esc = True
+                    elif ch == quote:
+                        quote = None
+                elif ch in ('"', "'", "`"):
+                    quote = ch
+                elif ch == "(":
+                    bal += 1
+                elif ch == ")":
+                    bal -= 1
+            return bal
+
         # Fold any statements sandwiched inside a multi-line compound `if ((...`
         # condition into a comma expression on the following `&&`/`||` clause so
         # short-circuit evaluation and JS syntax are both preserved.
         i = 0
         while i < len(visible_lines):
             s = visible_lines[i].decompiled.strip()
-            if s.startswith("if ((") and s.count("(") > s.count(")"):
+            if (
+                s.startswith("if ((")
+                and not s.endswith((" break", " continue"))
+                and _paren_balance(s) > 0
+            ):
                 pending = []
                 j = i + 1
                 while j < len(visible_lines):

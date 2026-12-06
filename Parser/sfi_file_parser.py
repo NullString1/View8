@@ -168,9 +168,9 @@ def parse_const_line(lines, func_name: str):
     if value == "<null>":
         return var_idx, "null"
     if value.startswith("<BigInt"):
-        bm = re.match(r"^<BigInt\s+([^>]+)>$", value)
+        bm = re.match(r"^<BigInt\s+(-?)(?:\.\.\.)?(\d+)>$", value)
         if bm:
-            return var_idx, f"{bm.group(1).strip()}n"
+            return var_idx, f"{bm.group(1)}{bm.group(2)}n"
     if value.startswith("<String"):
         return var_idx, clean_pool_value(value)
     if value.startswith("<SharedFunctionInfo"):
