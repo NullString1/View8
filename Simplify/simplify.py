@@ -598,12 +598,28 @@ class SimplifyCode:
             "CreateFunctionContext", "CreateBlockContext", "CreateCatchContext",
             "CreateEvalContext", "CreateWithContext"
         }:
-            line = self._create_context(reg_scope)
+            ctx_line = self._create_context(reg_scope)
+            if "PushContext(" in line:
+                line = ctx_line
+                self.code[self.line_index].visible = False
+            else:
+                # expand_code_list() prepended a control-flow header (e.g. `while (true)`
+                # or `try`) onto this CodeLine; preserve the control-flow line and apply
+                # `ACCU = Scope[N]` when we reach the split `ACCU = PushContext(...)` line.
+                self._pending_create_context = ctx_line
+        elif "ACCU = PushContext(" in line:
+            if getattr(self, "_pending_create_context", None):
+                line = self._pending_create_context
+                self._pending_create_context = None
             self.code[self.line_index].visible = False
         elif opcode == "PushContext" and args:
-            line = self._push_context(args[0], reg_scope, prev_reg_scope)
+            pushed = self._push_context(args[0], reg_scope, prev_reg_scope)
+            if line.strip() == f"{args[0]} = ACCU":
+                line = pushed
         elif opcode == "PopContext" and args:
-            line = self._pop_context(args[0], reg_scope, prev_reg_scope)
+            popped = self._pop_context(args[0], reg_scope, prev_reg_scope)
+            if line.strip() == "PopContext()":
+                line = popped
 
         # `<context>` is V8's current-context register.  Materialize it so Mov
         # and context-register-based Lda/Sta instructions can participate in

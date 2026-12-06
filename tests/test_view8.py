@@ -541,7 +541,17 @@ Bytecode (size = 15)
             "  }\n"
             "  return 0;\n"
             "}\n"
-            "sumIterable([1, 2]); checkNested(1, {ended: true}, {});\n"
+            "async function* asyncGen(xs) {\n"
+            "  for await (const x of xs) { yield x; }\n"
+            "}\n"
+            "function closureForLoop(arr) {\n"
+            "  const fns = [];\n"
+            "  for (let i = 0; i < arr.length; i++) {\n"
+            "    fns.push(() => arr[i]);\n"
+            "  }\n"
+            "  return { fns, empty: {} };\n"
+            "}\n"
+            "sumIterable([1, 2]); checkNested(1, {ended: true}, {}); closureForLoop([1]);\n"
         )
         proc = subprocess.run(
             [node, "--no-lazy", "--print-bytecode", "-e", src],
@@ -552,6 +562,10 @@ Bytecode (size = 15)
         out = decompile_dump(proc.stdout)
         self.assertIn("function func_sumIterable_", out)
         self.assertIn("function func_checkNested_", out)
+        self.assertIn("function func_asyncGen_", out)
+        self.assertIn("function func_closureForLoop_", out)
+        self.assertNotIn("mutable {", out)
+        self.assertNotIn("mutable [", out)
         # Verify the decompiled JS parses cleanly with V8
         chk = subprocess.run(
             [node, "-e", 'const vm = require("vm"); new vm.Script(require("fs").readFileSync(0, "utf8"));'],

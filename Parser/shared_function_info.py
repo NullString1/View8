@@ -243,6 +243,10 @@ class SharedFunctionInfo:
             # Replace V8 special register markers with valid JS equivalents
             if "<" in text:
                 text = text.replace("<this>", "this").replace("<closure>", "_closure").replace("<new.target>", "new.target")
+            # Strip non-JS `mutable ` marker emitted for CreateArray/ObjectLiteral
+            # (kept until after normalize.py so literals aren't inlined onto assignment LHS).
+            if "mutable " in text:
+                text = re.sub(r"\bmutable\s+(?=[\[\{])", "", text)
             # Avoid invalid JS assignment `this = ...` from derived constructor `Star <this>`
             text = re.sub(r"^(\s*)this\s*=\s*", r"\1_this = ", text)
             # Replace obj["prop"] with obj.prop (only on valid JS identifiers, not numbers)

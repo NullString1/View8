@@ -82,14 +82,19 @@ class JumpBlocks:
         return jump_list
 
     def close_section(self, start, end):
-        for catch in self.jump_table["Catch"].values():
-            # If the section spans a catch trampoline and shares its end
-            # target, close it before the catch block.
-            if start < catch.start <= end == catch.end:
-                end = catch.start
+        # If this section started *inside* a try block and tries to close at or
+        # past that try block's catch boundary, close it before the earliest
+        # such catch boundary so braces never cross try/catch.
+        crossing_catches = [
+            catch.start
+            for catch in self.jump_table["Catch"].values()
+            if getattr(catch, "try_start", -1) < start < catch.start <= end
+        ]
+        if crossing_catches:
+            end = min(crossing_catches)
         if "\n}\ncatch" in self.code[end].translated:
             self.code[end].translated = self.code[end].translated.replace("\n}\ncatch", "\n}\n}\ncatch", 1)
-        elif "{" in self.code[end].translated:
+        elif "{" in self.code[end].translated or end in self.jump_table["If"]:
             self.code[end].translated = "\n}\n" + self.code[end].translated
         else:
             self.code[end].translated += "\n}\n"
@@ -238,11 +243,18 @@ class JumpBlocks:
                 pass
         if catch_jump:
             self.code[catch_jump.start].translated += "\n}\ncatch\n{"
-            self.code[catch_jump.end].translated += "\n}\n"
+            catch_end = self.close_section(catch_jump.start, catch_jump.end)
+            catch_jump.end = catch_end
+            catch_jump.try_start = try_jmp.start
             self.jump_table["Catch"][catch_jump.start] = catch_jump
             self.jump_done(catch_jump)
         else:
             self.code[try_jmp.end].translated += "\n}\ncatch {}\n"
+            # Record even fallback empty catches so inner sections don't cross them
+            try_jmp.try_start = try_jmp.start
+            # Create a lightweight marker with start=try_jmp.end, end=try_jmp.end
+            marker = type("_CatchMarker", (), {"start": try_jmp.end, "end": try_jmp.end, "try_start": try_jmp.start, "done": False})()
+            self.jump_table["Catch"][try_jmp.end] = marker
         self.jump_done(try_jmp)
         return True
 
@@ -282,20 +294,20 @@ class JumpBlocks:
         # Handle switch with no default case
         if len(switch_end) == 1:
             end = self.close_section(swt.last_case_start, switch_end[0])
-            self.code[end].translated += "\n}\n"
+            self.close_section(swt.last_case_start, end)
             return True
 
         # Handle switch with default case
         if len(switch_end) == 2:
             self.code[switch_end[0]].translated += '\n}\ndefault:\n{\n'
             end = self.close_section(switch_end[0], switch_end[1])
-            self.code[end].translated += "\n}\n"
+            self.close_section(switch_end[0], end)
             self.handle_break(switch_end[0], self.get_relative_offset(end, -1))
             return True
 
         self.code[switch_end[-2]].translated += '\n}\ndefault:\n{\n'
         end = self.close_section(switch_end[-2], switch_end[-1])
-        self.code[end].translated += "\n}\n"
+        self.close_section(switch_end[-2], end)
         self.handle_break(switch_end[-2], end)
 
     def handle_int_switch(self, jmp):
@@ -431,7 +443,7 @@ class JumpBlocks:
             return True
 
         end = self.close_section(cases[-1].start, max(switch_end))
-        self.code[end].translated += "\n}\n"
+        self.close_section(cases[-1].start, end)
         self.handle_break(cases[-1].start, self.get_relative_offset(end, -1))
         return True
 
@@ -526,6 +538,11 @@ class JumpBlocks:
                 if not txt:
                     continue
                 if any(m in txt for m in self._BLOCK_STMT_MARKERS) or txt in ("return", "throw"):
+                    return None
+                # Avoid folding register assignments (`rN = ...`) onto a single
+                # line because normalize.py substitutes registers across the
+                # entire RHS and can corrupt embedded LHS register names.
+                if not txt.startswith("ACCU = ") and "=" in txt:
                     return None
                 stmts.append(txt)
             return stmts
