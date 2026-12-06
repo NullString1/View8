@@ -202,6 +202,39 @@ class SharedFunctionInfo:
                     text = indent + call_expr
             line.decompiled = text
 
+        # Fold any statements sandwiched inside a multi-line compound `if ((...`
+        # condition into a comma expression on the following `&&`/`||` clause so
+        # short-circuit evaluation and JS syntax are both preserved.
+        i = 0
+        while i < len(visible_lines):
+            s = visible_lines[i].decompiled.strip()
+            if s.startswith("if ((") and s.count("(") > s.count(")"):
+                pending = []
+                j = i + 1
+                while j < len(visible_lines):
+                    cur = visible_lines[j].decompiled
+                    cur_s = cur.strip()
+                    if cur_s == "{":
+                        break
+                    m_op = re.match(r"^(\s*)(&&|\|\|)\s*\((.*)\)$", cur)
+                    if m_op:
+                        if pending:
+                            indent, op, cond = m_op.groups()
+                            # Preserve any extra trailing ')' closing the outer `if ((...))`
+                            trailing = ""
+                            if cond.endswith(")") and cond.count(")") > cond.count("("):
+                                trailing = ")"
+                                cond = cond[:-1]
+                            joined = ", ".join(pending + [cond])
+                            visible_lines[j].decompiled = f"{indent}{op} ({joined}){trailing}"
+                            pending = []
+                    else:
+                        pending.append(cur_s)
+                        visible_lines[j].visible = False
+                    j += 1
+                i = j
+            i += 1
+
     def decompile(self, global_vars: GlobalVars):
         self.translate_bytecode()
         self.simplify_bytecode()

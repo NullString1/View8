@@ -166,16 +166,15 @@ class JumpBlocks:
         return True
 
     def handle_continue(self, range_start, range_end):
-        try:
-            near_loop_end = self.get_relative_offset(range_end, -4)
-        except (KeyError, ValueError, IndexError):
-            return
-
         statement = "continue"
         end_jumps = set()
         jumps = list(self.jump_table["If"].values()) + list(self.jump_table["Jump"].values())
         for continue_jump in jumps:
-            if not (range_start <= continue_jump.start and near_loop_end <= continue_jump.end <= range_end):
+            # Only emit `continue` when the jump targets the exact JumpLoop latch
+            # (continue_jump.end == range_end). Jumps targeting earlier instructions
+            # (e.g. a `for`-loop's `i++` update before JumpLoop) must remain normal
+            # `if` blocks so `continue` does not skip the loop increment.
+            if not (range_start <= continue_jump.start and continue_jump.end == range_end):
                 continue
 
             # Skip If jumps that end in a Jump.
@@ -501,20 +500,25 @@ class JumpBlocks:
         all_if = [i for i in self.jump_table['If'].values() if first_if.start <= i.start <= last_if.start and i.start != i.end]
         and_or_table = self.get_or_and_table(all_if, last_if)
 
+        matched_ifs = [i for i in all_if if i.end in and_or_table]
         last_statement = "if"
-        for if_jmp in all_if:
-            if if_jmp.end not in and_or_table:
-                continue
-
+        for idx, if_jmp in enumerate(matched_ifs):
             if and_or_table[if_jmp.end] == "&&":
                 self.invert_if_statement(if_jmp)
 
-            # Replace "if" with the last statement (&& or ||)
-            self.code[if_jmp.start].translated = self.code[if_jmp.start].translated.replace("if", last_statement)
+            # Replace "if" with the last statement (&& or ||); wrap multi-clause
+            # conditions in outer parens so JS parses `if ((A) || (B))` cleanly.
+            if idx == 0 and len(matched_ifs) > 1:
+                self.code[if_jmp.start].translated = self.code[if_jmp.start].translated.replace("if (", "if ((", 1)
+            else:
+                self.code[if_jmp.start].translated = self.code[if_jmp.start].translated.replace("if", last_statement, 1)
             last_statement = "\t" + and_or_table[if_jmp.end]
             self.jump_done(if_jmp)
 
-        self.code[last_if.start].translated += "\n{"
+        if len(matched_ifs) > 1:
+            self.code[last_if.start].translated += ")\n{"
+        else:
+            self.code[last_if.start].translated += "\n{"
 
         # Handle the else part if there is an else_jump
         else_jump = self.jump_table['Jump'].get(last_if.end, None)
