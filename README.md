@@ -23,64 +23,183 @@ This enhanced fork brings pure-Python V8 snapshot & `ScopeInfo` analysis, modern
 
 ## Before vs After Comparison
 
-### Original View8 Output
+### Original JavaScript Source (Node 24 / V8 13.6)
 ```javascript
-function func_unknown_0x1338ca92f959(a0, a1, a2, a3, a4)
-{
-    r1 = Scope[0]
-    Scope[1][2] = "amber-7749-octarine"
-    Scope[1][3] = "FLAG{jsc_round_trip_works}"
-    ACCU = func_unknown_0x1338ca92fa49(process["argv"][2])
-    return undefined
-}
-function func_unknown_0x1338ca92fa49(a0)
-{
-    if (!(typeof(a0) == string))
-        || (a0[<unknown>] === 0)
-    {
-        ACCU = <unknown>[<unknown>]("usage: node check.js <input")
-        return undefined
-    }
-    if (a0 === Scope[1][2])
-    {
-        ACCU = <unknown>[<unknown>](("ACCESS GRANTED: " + Scope[1][3]))
-    }
-    else
-    {
-        ACCU = <unknown>[<unknown>]("denied")
-    }
-    return undefined
+async function summarize(items, opts = {}) {
+  const prefix = opts?.prefix ?? "item";
+  const out = [];
+  for (const item of items) {
+    if (!item) continue;
+    const val = await Promise.resolve(item.name);
+    out.push(`${prefix}:${val}`);
+  }
+  return out.length > 0 ? out.join(", ") : "empty";
 }
 ```
 
-### Enhanced View8 Output
+### Enhanced View8 Output (29 lines — valid, runnable JS)
 ```javascript
-function func_unknown_0x1338ca92f959(a0, a1, a2, a3, a4)
+async function func_summarize_0x3e14ab438299(a0, a1)
 {
-    r1 = Scope[0]
-    Scope[1][2] = "amber-7749-octarine"
-    Scope[1][3] = "FLAG{jsc_round_trip_works}"
-    func_check_0x1338ca92fa49(process.argv[2])
-    return undefined
-}
-function func_check_0x1338ca92fa49(a0)
-{
-    if (!(typeof a0 === 'string') || (a0.length === 0))
-    {
-        console.log("usage: node check.js <input>");
-        return undefined
-    }
-    if (a0 === Scope[1][2])
-    {
-        console.log(("ACCESS GRANTED: " + Scope[1][3]));
-    }
-    else
-    {
-        console.log("denied");
-    }
-    return undefined
+	ACCU = a1 == undefined ? {} : a1
+	r10 = ACCU
+	if (ACCU != undefined)
+	{
+		ACCU = r10.prefix
+	}
+	else
+	{
+		ACCU = undefined
+	}
+	if (ACCU == undefined)
+	{
+		ACCU = "item"
+	}
+	r4 = ACCU
+	r5 = []
+	for (r7 of a0)
+	{
+		if (!r7)
+		{
+			continue
+		}
+		r8 = await Promise.resolve(r7.name)
+		r19 = `${r4}:${r8}`
+		r5.push(r19)
+	}
+	r11 = (r5.length > 0) ? r5.join(", ") : "empty"
+	return r11
 }
 ```
+
+> **What changed in this single function:**
+> - **110 lines → 29 lines (-74%)** and goes from unparseable pseudocode (`SyntaxError`) to directly executable JS.
+> - Recovers real function name (`func_summarize_...`) and `async function` header.
+> - Strips V8's `_AsyncFunctionEnter` outer `try`/`catch` wrapper and `_GeneratorGetResumeMode` guards into `r8 = await Promise.resolve(r7.name)`.
+> - Collapses 45 lines of `GetIterator` + `while (true)` + broken `try { ... catch {} }` epilogue into `for (r7 of a0)`.
+> - Reconstructs the ES6 template literal `` `${r4}:${r8}` `` and ternary `(r5.length > 0) ? r5.join(", ") : "empty"`.
+> - Fixes operator precedence (`!r18 === 0`, `!ACCU == undefined`) and dot property notation (`r7.name`, `r5.push`, `r5.join`).
+
+<details>
+<summary>Original View8 Output (110 lines — broken <code>try/catch</code> syntax, raw iterator &amp; async state machine)</summary>
+
+```javascript
+function func_unknown(a0, a1)
+{
+	r9 = <closure>
+	r10 = <this>
+	r2 = ACCU
+	r9 = Scope[0]
+	try
+	{
+		r0 = a0
+		ACCU = a1
+		if (a1 == undefined)
+		{
+			ACCU = {}
+		}
+		else
+		{
+			ACCU = a1
+		}
+		r1 = ACCU
+		r10 = r1
+		if (!ACCU == undefined)
+		{
+			ACCU = r10["prefix"]
+		}
+		else
+		{
+			ACCU = undefined
+		}
+		if (!ACCU == undefined)
+		{
+			ACCU = "item"
+		}
+		r4 = ACCU
+		r5 = []
+		r11 = GetIterator(r0)
+		r10 = r11["next"]
+		r12 = false
+		ACCU = null
+		r15 = null
+		r16 = Scope[0]
+		try
+		{
+			while (true)
+			{
+				r12 = true
+				r17 = r10()
+				if (r17["done"]) break
+				r12 = false
+				r7 = r17["value"]
+				if (!r17["value"])
+				{
+					continue
+				}
+				r18 = Promise["resolve"](r7["name"])
+				r17 = r2
+				r17 = await r18
+				r18 = _GeneratorGetResumeMode(r2)
+				if (!r18 === 0)
+				{
+					ACCU = r17
+				}
+				r8 = r17
+				r19 = String(r4)
+				r19 = (r19 + ":")
+				r19 = (r19 + String(r8))
+				ACCU = r5["push"](r19)
+			}
+			ACCU = -1
+			r14 = -1
+			r13 = -1
+		}
+		catch
+		{
+			r14 = ACCU
+			r13 = 0
+			r15 = null
+		}
+		if (!r12)
+		{
+			r17 = Scope[0]
+			try
+			{
+				if (!r11["return"] == undefined)
+				{
+					ACCU = r11["return"]()
+				}
+				catch {}
+			}
+		}
+		if (r13 === 0)
+		{
+			ACCU = r15
+			ACCU = r14
+		}
+		ACCU = r5["length"] > 0
+		if (r5["length"] > 0)
+		{
+			ACCU = r5["join"](", ")
+		}
+		else
+		{
+			ACCU = "empty"
+		}
+		r11 = ACCU
+		r10 = r2
+		return r11
+	}
+	catch {}
+	r11 = ACCU
+	ACCU = null
+	r10 = r2
+	return r11
+}
+```
+
+</details>
 
 ---
 

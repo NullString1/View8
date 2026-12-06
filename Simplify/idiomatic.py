@@ -1921,6 +1921,9 @@ def _reconstruct_async_await(code):
             and visible[if_pos + 3].decompiled.strip() == "}"
         ):
             gen_regs.add(r_gen)
+            # Hide preceding `rN = r_gen` move right before `await` (V8's _AsyncFunctionAwait receiver)
+            if i > 0 and visible[i - 1].visible and re.match(rf"^\s*r\d+\s*=\s*{re.escape(r_gen)}$", visible[i - 1].decompiled):
+                visible[i - 1].visible = False
             after_guard = if_pos + 4
             for k in range(i + 1, after_guard):
                 visible[k].visible = False
@@ -2223,15 +2226,20 @@ def _reconstruct_template_literals(code):
             continue
         indent, cur_reg, rhs = m.groups()
         pair = _split_top_level_plus(rhs)
-        if not pair:
-            i += 1
-            continue
-        a1 = _parse_template_atom(pair[0])
-        a2 = _parse_template_atom(pair[1])
-        if not (a1 and a2):
-            i += 1
-            continue
-        pieces = [a1, a2]
+        if pair:
+            a1 = _parse_template_atom(pair[0])
+            a2 = _parse_template_atom(pair[1])
+            if not (a1 and a2):
+                i += 1
+                continue
+            pieces = [a1, a2]
+        else:
+            # Also handle templates starting with `${expr}...` (`rK = String(x); rK += "..."`)
+            a1 = _parse_template_atom(rhs)
+            if not a1 or a1[0] != "expr":
+                i += 1
+                continue
+            pieces = [a1]
         # Must contain at least one `String(...)` interpolation (V8's template-literal fingerprint)
         has_interp = any(kind == "expr" for kind, _ in pieces)
 
