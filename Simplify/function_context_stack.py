@@ -1,6 +1,15 @@
 import re
 
 
+_JS_RESERVED = {
+    "this", "super", "arguments", "new", "default", "class", "function",
+    "return", "var", "let", "const", "if", "else", "for", "while", "do",
+    "switch", "case", "break", "continue", "try", "catch", "finally",
+    "throw", "in", "of", "typeof", "void", "delete", "instanceof",
+    "true", "false", "null", "undefined", "await", "yield", "import", "export",
+}
+
+
 class ContextStack:
     def __init__(self):
         self.last_context_id = 0
@@ -19,7 +28,8 @@ class ContextStack:
         slot_map = self.context_var_names.setdefault(context_id, {})
         for i, var_name in enumerate(names):
             if var_name:
-                slot_map[2 + i] = var_name
+                safe_name = f"_{var_name}" if var_name in _JS_RESERVED else var_name
+                slot_map[2 + i] = safe_name
 
     def apply_context_var_names(self, all_functions: dict) -> int:
         """Replace ``Scope[ctx][slot]`` with recovered ScopeInfo variable names."""

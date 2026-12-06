@@ -489,9 +489,19 @@ class SimplifyCode:
                 return reg
 
             # If the reg is in reg_scope and was not overwritten, return its value and mark the
-            # first initialized_index line invisible
+            # first initialized_index line invisible — EXCEPT keep `ACCU = ...` visible when
+            # substituting into an `if (...)` header, since short-circuit `&&`/`||` relies on
+            # ACCU holding that value if the branch is not taken.
             if not reg_scope[reg].was_overwritten:
-                self.code[reg_scope[reg].all_initialized_index[0]].visible = False
+                s_line = line.strip()
+                keep_accu = (
+                    reg == "ACCU"
+                    and s_line.startswith(("if ", "if(", "&&", "||"))
+                    and not s_line.endswith(("break", "continue"))
+                    and "ACCU" not in reg_scope[reg].value
+                )
+                if not keep_accu:
+                    self.code[reg_scope[reg].all_initialized_index[0]].visible = False
                 return reg_scope[reg].value
 
             # If the reg was overwritten and now used again, ensure all all_initialized_index are set to visible
@@ -650,7 +660,7 @@ class SimplifyCode:
             self.add_reg_to_reg_scope(
                 reg2, "", reg_scope, prev_reg_scope, overwritten_regs
             )
-            return f"[{reg1}, {reg2}] = {value}"
+            return f";[{reg1}, {reg2}] = {value}"
 
         # replace constant regs
         if not re.search(r"^(ACCU|CASE_\d+|[ra]\d+) = ", line):

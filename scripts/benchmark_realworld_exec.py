@@ -497,9 +497,259 @@ process.stdout.write(JSON.stringify({ total, passed, failures }));
         return data["passed"], data["total"]
 
 
+def run_semver_classes_suite(node_bin: str, nm_dir: str, show_failures: int = 5):
+    """Decompile SemVer, Range, and Comparator ES6 classes and run upstream
+    range-include / range-exclude / SemVer method fixtures against them."""
+    semver_dir = os.path.join(nm_dir, "semver")
+    cache_sv = os.path.join(CACHE_DIR, "semver")
+    for rel in [
+        "test/fixtures/range-include.js",
+        "test/fixtures/range-exclude.js",
+    ]:
+        _fetch_github_file("npm/node-semver", rel, os.path.join(cache_sv, rel))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        dec_sv = os.path.join(tmp, "semver_cls.js")
+        dec_comp = os.path.join(tmp, "comparator_cls.js")
+        dec_range = os.path.join(tmp, "range_cls.js")
+        with open(dec_sv, "w", encoding="utf-8") as f:
+            f.write(decompile_cjs_module(node_bin, os.path.join(semver_dir, "classes/semver.js")))
+        with open(dec_comp, "w", encoding="utf-8") as f:
+            f.write(decompile_cjs_module(node_bin, os.path.join(semver_dir, "classes/comparator.js")))
+        with open(dec_range, "w", encoding="utf-8") as f:
+            f.write(decompile_cjs_module(node_bin, os.path.join(semver_dir, "classes/range.js")))
+
+        runner = r"""
+const assert = require('assert');
+const Module = require('module');
+const path = require('path');
+
+const semverDir = process.argv[2];
+const decSvPath = process.argv[3];
+const decCompPath = process.argv[4];
+const decRangePath = process.argv[5];
+const fixDir = process.argv[6];
+
+const OrigSV = require(path.join(semverDir, 'classes/semver.js'));
+const OrigRange = require(path.join(semverDir, 'classes/range.js'));
+
+// Clear cached semver modules so decompiled classes wire cleanly to each other
+for (const k of Object.keys(require.cache)) {
+  if (k.includes('/semver/')) delete require.cache[k];
+}
+// Load decompiled classes wired to each other via Module._load
+const origLoad = Module._load;
+let DecSV, DecRange;
+Module._load = function(req, parent, isMain) {
+  if (req === './semver' || req === './semver.js' || req === '../classes/semver' || req.endsWith('/classes/semver.js')) {
+    return origLoad.call(this, decSvPath, parent, isMain);
+  }
+  if (req === './comparator' || req === './comparator.js' || req === '../classes/comparator' || req.endsWith('/classes/comparator.js')) {
+    return origLoad.call(this, decCompPath, parent, isMain);
+  }
+  if (req === './range' || req === './range.js' || req === '../classes/range' || req.endsWith('/classes/range.js')) {
+    return origLoad.call(this, decRangePath, parent, isMain);
+  }
+  return origLoad.apply(this, arguments);
+};
+try {
+  DecSV = require(decSvPath);
+  DecRange = require(decRangePath);
+} finally {
+  Module._load = origLoad;
+}
+
+let total = 0, passed = 0;
+const failures = [];
+function check(label, fnOrig, fnDec) {
+  total++;
+  let oVal, oErr = null, dVal, dErr = null;
+  try { oVal = fnOrig(); } catch (e) { oErr = e.message; }
+  try { dVal = fnDec(); } catch (e) { dErr = e.message; }
+  try {
+    if (oErr !== null || dErr !== null) {
+      assert.strictEqual(dErr !== null, oErr !== null, `err mismatch: orig=${oErr} dec=${dErr}`);
+    } else {
+      assert.deepStrictEqual(dVal, oVal);
+    }
+    passed++;
+  } catch (e) {
+    failures.push({ name: label, err: e.message.slice(0, 140) });
+  }
+}
+
+for (const [r, v, opts] of require(path.join(fixDir, 'range-include.js'))) {
+  check(`Range(${r}).test(${v})`, () => new OrigRange(r, opts).test(new OrigSV(v, opts)), () => new DecRange(r, opts).test(new DecSV(v, opts)));
+}
+for (const [r, v, opts] of require(path.join(fixDir, 'range-exclude.js'))) {
+  check(`!Range(${r}).test(${v})`, () => new OrigRange(r, opts).test(new OrigSV(v, opts)), () => new DecRange(r, opts).test(new DecSV(v, opts)));
+}
+
+process.stdout.write(JSON.stringify({ total, passed, failures }));
+"""
+        r_path = os.path.join(tmp, "run_sv_cls.js")
+        with open(r_path, "w", encoding="utf-8") as f:
+            f.write(runner)
+        p = subprocess.run(
+            [node_bin, r_path, semver_dir, dec_sv, dec_comp, dec_range, os.path.join(cache_sv, "test/fixtures")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if p.returncode != 0:
+            print(f"semver-classes runner crashed:\n{p.stderr[:1000]}")
+            return 0, 0
+        data = json.loads(p.stdout)
+        pct = 100.0 * data["passed"] / max(1, data["total"])
+        print(f"{'semver/classes (Range+SemVer)':<32} {data['passed']:>4}/{data['total']:<4} ({pct:5.1f}%)")
+        for f_item in data["failures"][:show_failures]:
+            print(f"   FAIL {f_item['name']}: {f_item['err']}")
+        return data["passed"], data["total"]
+
+
+def run_diff_suite(node_bin: str, nm_dir: str, show_failures: int = 5):
+    """Decompile jsdiff (dist/diff.js UMD bundle) and differentially test diffChars,
+    diffWords, diffLines, diffArrays, diffJson, createPatch, applyPatch."""
+    js_path = os.path.join(nm_dir, "diff", "dist", "diff.js")
+    dec_src = decompile_cjs_module(node_bin, js_path)
+    with tempfile.TemporaryDirectory() as tmp:
+        dec_path = os.path.join(tmp, "diff_decompiled.js")
+        with open(dec_path, "w", encoding="utf-8") as f:
+            f.write(dec_src)
+
+        runner = r"""
+const assert = require('assert');
+const vm = require('vm');
+const fs = require('fs');
+function loadUmd(p) {
+  const ctx = { console, Math, Date, Array, Object, String, Number, Boolean, RegExp, Error, TypeError, Map, Set, Symbol, Proxy, JSON, parseInt, parseFloat, isNaN, isFinite, undefined, require };
+  ctx.globalThis = ctx; ctx.self = ctx; ctx.window = ctx; ctx.global = ctx;
+  ctx.module = { exports: {} }; ctx.exports = ctx.module.exports;
+  vm.runInNewContext(fs.readFileSync(p, 'utf8'), ctx, { filename: p });
+  return ctx.Diff || ctx.module.exports;
+}
+const orig = loadUmd(process.argv[2]);
+const dec = loadUmd(process.argv[3]);
+
+const cases = [
+  ['diffChars basic', () => orig.diffChars('beep boop', 'beep boob blah'), () => dec.diffChars('beep boop', 'beep boob blah')],
+  ['diffChars empty', () => orig.diffChars('', 'abc'), () => dec.diffChars('', 'abc')],
+  ['diffChars equal', () => orig.diffChars('hello', 'hello'), () => dec.diffChars('hello', 'hello')],
+  ['diffWords basic', () => orig.diffWords('beep boop', 'beep boob blah'), () => dec.diffWords('beep boop', 'beep boob blah')],
+  ['diffWords ignoreCase', () => orig.diffWords('Hello World', 'hello world', { ignoreCase: true }), () => dec.diffWords('Hello World', 'hello world', { ignoreCase: true })],
+  ['diffLines multi', () => orig.diffLines('a\nb\nc\nd\n', 'a\nx\nc\nd\ne\n'), () => dec.diffLines('a\nb\nc\nd\n', 'a\nx\nc\nd\ne\n')],
+  ['diffLines trim', () => orig.diffLines('  a\n  b\n', 'a\nc\n', { ignoreWhitespace: true }), () => dec.diffLines('  a\n  b\n', 'a\nc\n', { ignoreWhitespace: true })],
+  ['diffArrays nums', () => orig.diffArrays([1, 2, 3, 4], [1, 3, 5, 4]), () => dec.diffArrays([1, 2, 3, 4], [1, 3, 5, 4])],
+  ['diffJson nested', () => orig.diffJson({ a: 1, b: [2, 3], c: 'x' }, { a: 1, b: [2, 4], d: true }), () => dec.diffJson({ a: 1, b: [2, 3], c: 'x' }, { a: 1, b: [2, 4], d: true })],
+  ['createPatch + applyPatch', () => {
+    const p = orig.createPatch('f.txt', 'line1\nline2\nline3\n', 'line1\nLINE2\nline3\nline4\n');
+    return [p, orig.applyPatch('line1\nline2\nline3\n', p)];
+  }, () => {
+    const p = dec.createPatch('f.txt', 'line1\nline2\nline3\n', 'line1\nLINE2\nline3\nline4\n');
+    return [p, dec.applyPatch('line1\nline2\nline3\n', p)];
+  }],
+];
+
+let total = 0, passed = 0;
+const failures = [];
+for (const [name, fnO, fnD] of cases) {
+  total++;
+  try {
+    const o = fnO();
+    const d = fnD();
+    assert.deepStrictEqual(d, o);
+    passed++;
+  } catch (e) {
+    failures.push({ name, err: e.message.slice(0, 160) });
+  }
+}
+process.stdout.write(JSON.stringify({ total, passed, failures }));
+"""
+        r_path = os.path.join(tmp, "run_diff.js")
+        with open(r_path, "w", encoding="utf-8") as f:
+            f.write(runner)
+        p = subprocess.run([node_bin, r_path, js_path, dec_path], capture_output=True, text=True, timeout=30)
+        if p.returncode != 0:
+            print(f"diff runner crashed:\n{p.stderr[:1000]}")
+            return 0, 0
+        data = json.loads(p.stdout)
+        pct = 100.0 * data["passed"] / max(1, data["total"])
+        print(f"{'diff (jsdiff Diff classes)':<32} {data['passed']:>4}/{data['total']:<4} ({pct:5.1f}%)")
+        for f_item in data["failures"][:show_failures]:
+            print(f"   FAIL {f_item['name']}: {f_item['err']}")
+        return data["passed"], data["total"]
+
+
+def run_minimatch_suite(node_bin: str, nm_dir: str, show_failures: int = 5):
+    """Decompile minimatch CJS index.js (Minimatch class) and differentially test
+    glob matching, negation, extglobs, globstar, and braces."""
+    js_path = os.path.join(nm_dir, "minimatch", "dist", "commonjs", "index.js")
+    dec_src = decompile_cjs_module(node_bin, js_path)
+    with tempfile.TemporaryDirectory() as tmp:
+        dec_path = os.path.join(tmp, "minimatch_decompiled.js")
+        with open(dec_path, "w", encoding="utf-8") as f:
+            f.write(dec_src)
+
+        runner = r"""
+const assert = require('assert');
+const orig = require(process.argv[2]);
+const dec = require(process.argv[3]);
+
+const patterns = [
+  ['foo.js', '*.js', {}],
+  ['a/b/c.js', '**/*.js', {}],
+  ['a/b/c.ts', '**/*.js', {}],
+  ['.hidden', '*', {}],
+  ['.hidden', '*', { dot: true }],
+  ['foo/bar', 'foo/{bar,baz}', {}],
+  ['foo/qux', 'foo/{bar,baz}', {}],
+  ['abc', '!def', {}],
+  ['def', '!def', {}],
+  ['FOO.JS', '*.js', { nocase: true }],
+  ['a/b/c', 'a/*/c', {}],
+  ['a/b/d/c', 'a/*/c', {}],
+  ['file1.txt', 'file[0-9].txt', {}],
+  ['filea.txt', 'file[0-9].txt', {}],
+  ['ab', '+(a|b)', {}],
+  ['c', '+(a|b)', {}],
+  ['foo', '!(bar)', {}],
+  ['bar', '!(bar)', {}],
+];
+
+let total = 0, passed = 0;
+const failures = [];
+for (const [target, pat, opts] of patterns) {
+  total++;
+  try {
+    const o = orig.minimatch(target, pat, opts);
+    const d = dec.minimatch(target, pat, opts);
+    assert.strictEqual(d, o);
+    passed++;
+  } catch (e) {
+    failures.push({ name: `minimatch(${target}, ${pat})`, err: e.message.slice(0, 160) });
+  }
+}
+process.stdout.write(JSON.stringify({ total, passed, failures }));
+"""
+        r_path = os.path.join(tmp, "run_mm.js")
+        with open(r_path, "w", encoding="utf-8") as f:
+            f.write(runner)
+        p = subprocess.run([node_bin, r_path, js_path, dec_path], capture_output=True, text=True, timeout=30)
+        if p.returncode != 0:
+            print(f"minimatch runner crashed:\n{p.stderr[:1000]}")
+            return 0, 0
+        data = json.loads(p.stdout)
+        pct = 100.0 * data["passed"] / max(1, data["total"])
+        print(f"{'minimatch (Minimatch class)':<32} {data['passed']:>4}/{data['total']:<4} ({pct:5.1f}%)")
+        for f_item in data["failures"][:show_failures]:
+            print(f"   FAIL {f_item['name']}: {f_item['err']}")
+        return data["passed"], data["total"]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run real-world upstream test suites against View8 decompiled modules.")
     parser.add_argument("--show-failures", type=int, default=5)
+    parser.add_argument("--all", action="store_true", help="Also run experimental suites (diff, minimatch)")
     args = parser.parse_args()
 
     node = shutil.which("node")
@@ -510,8 +760,16 @@ def main():
     print("=" * 64)
     print("View8 Real-World Upstream Test-Suite Execution Benchmark")
     print("=" * 64)
+    suites = [
+        run_ini_suite,
+        run_brace_expansion_suite,
+        run_semver_suite,
+        run_semver_classes_suite,
+    ]
+    if args.all:
+        suites.extend([run_diff_suite, run_minimatch_suite])
     tot_p = tot_n = 0
-    for fn in (run_ini_suite, run_brace_expansion_suite, run_semver_suite):
+    for fn in suites:
         p, n = fn(node, nm_dir, show_failures=args.show_failures)
         tot_p += p
         tot_n += n

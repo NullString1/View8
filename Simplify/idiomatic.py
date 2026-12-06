@@ -125,8 +125,10 @@ def _reconstruct_for_of_loops(code):
             i += 1
             continue
 
-        # Expect if (!r_done) { ... }
+        # Expect optional `ACCU = ...` then `if (!r_done) { ... }`
         cl_hdr = catch_close + 1
+        if cl_hdr < len(visible) and visible[cl_hdr].decompiled.strip().startswith("ACCU = "):
+            cl_hdr += 1
         if (
             cl_hdr + 2 >= len(visible)
             or visible[cl_hdr].decompiled.strip() != f"if (!{r_done})"
@@ -139,9 +141,11 @@ def _reconstruct_for_of_loops(code):
             i += 1
             continue
 
-        # Expect plain rethrow epilogue: if ((r_mode === 0)) { [ACCU = ...;] throw r_err }
+        # Expect optional `ACCU = ...` then plain rethrow epilogue: if ((r_mode === 0)) { ... }
         # (Skip loops with `switch (r_mode)` early-return state machines so semantics stay exact.)
         ep_hdr = cleanup_close + 1
+        if ep_hdr < len(visible) and visible[ep_hdr].decompiled.strip().startswith("ACCU = "):
+            ep_hdr += 1
         if (
             ep_hdr + 2 >= len(visible)
             or visible[ep_hdr].decompiled.strip() not in (f"if (({r_mode} === 0))", f"if ({r_mode} === 0)")
@@ -365,7 +369,7 @@ def _eliminate_dead_stores(code):
 
 
 _DEFINE_CLASS_RE = re.compile(
-    r"^(\s*)(?:(ACCU|r\d+)\s*=\s*)?DefineClass\(ClassBoilerplate,\s*([^)]+)\)$"
+    r"^(\s*)(?:([^=]+?)\s*=\s*)?DefineClass\(ClassBoilerplate,\s*([^)]+)\)$"
 )
 _FUNC_REF_RE = re.compile(r"^func_([A-Za-z0-9_$]+)_0x[0-9a-fA-F]+$")
 
@@ -398,9 +402,11 @@ def _reconstruct_define_class(code):
             if prev_s == f"{super_ref} = undefined":
                 has_super = False
 
+        ctor_alias = f"__ctor_{cls_name or 'cls'}_{i}"
         # Parse remaining method / computed-method entries
+        super_call = "super(...args); " if has_super else ""
         members = [
-            f"{indent}\tconstructor(...args) {{ return {ctor_ref}.apply(this, args) }}"
+            f"{indent}\tconstructor(...args) {{ {super_call}return {ctor_alias}.apply(this, args) }}"
         ]
         k = 2
         valid = True
@@ -410,9 +416,12 @@ def _reconstruct_define_class(code):
             if m_fn:
                 m_name = m_fn.group(1)
                 if m_name.startswith("get_") and len(m_name) > 4:
-                    members.append(f"{indent}\tget {m_name[4:]}() {{ return {tok}.call(this) }}")
+                    prop = m_name[4:]
+                    members.append(f"{indent}\tget {prop}() {{ return {tok}.call(this) }}")
+                    members.append(f"{indent}\tstatic get {prop}() {{ return {tok}.call(this) }}")
                 elif m_name.startswith("set_") and len(m_name) > 4:
-                    members.append(f"{indent}\tset {m_name[4:]}(v) {{ return {tok}.call(this, v) }}")
+                    prop = m_name[4:]
+                    members.append(f"{indent}\tset {prop}(v) {{ return {tok}.call(this, v) }}")
                 elif re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", m_name):
                     members.append(f"{indent}\t{m_name}(...args) {{ return {tok}.apply(this, args) }}")
                 else:
@@ -435,7 +444,11 @@ def _reconstruct_define_class(code):
         name_part = f" {cls_name}" if cls_name else ""
         lhs_prefix = f"{lhs_reg} = " if lhs_reg else "ACCU = "
         body_str = "\n".join(members)
-        line.decompiled = f"{indent}{lhs_prefix}class{name_part}{ext_clause}\n{indent}{{\n{body_str}\n{indent}}}"
+        line.decompiled = (
+            f"{indent}const {ctor_alias} = {ctor_ref}\n"
+            f"{indent}{lhs_prefix}{ctor_ref} = class{name_part}{ext_clause}\n"
+            f"{indent}{{\n{body_str}\n{indent}}}"
+        )
 
 
 def apply_idiomatic_passes(code):

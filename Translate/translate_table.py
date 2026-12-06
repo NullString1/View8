@@ -139,6 +139,29 @@ def unsupported_operator(obj):
     return f"// Unsupported V8 operator: {obj.operator}{args}"
 
 
+def _construct_args(obj):
+    """Expand Construct register list, handling V8's 0-arg `r0-r0` encoding.
+
+    V8's bytecode printer formats a 0-length register range in `Construct` as
+    `r0-r0` even though the encoded register-count operand is 0. Inspecting the
+    raw opcode bytes distinguishes 0-arg `new Foo()` from 1-arg `new Foo(r0)`.
+    """
+    reg_range = obj.args[1]
+    if reg_range == "r0-r0":
+        raw = getattr(obj, "v8_opcode", "") or ""
+        toks = raw.split()
+        # Standard: <op> <ctor:1> <first_arg:1> <arg_count:1> <slot:1>
+        if len(toks) >= 4 and toks[0] not in ("00", "01") and toks[3] == "00":
+            return ""
+        # Wide (0x00 prefix): 00 <op> <ctor:2> <first_arg:2> <arg_count:2> <slot:2>
+        if len(toks) >= 8 and toks[0] == "00" and toks[6:8] == ["00", "00"]:
+            return ""
+        # ExtraWide (0x01 prefix): 01 <op> <ctor:4> <first_arg:4> <arg_count:4> <slot:4>
+        if len(toks) >= 14 and toks[0] == "01" and toks[10:14] == ["00", "00", "00", "00"]:
+            return ""
+    return ", ".join(expand_reg_list(reg_range))
+
+
 operands = {
     #################
     # call operands #
@@ -157,7 +180,7 @@ operands = {
     "CallRuntime": lambda obj: f"ACCU = {obj.args[0][1:-1]}({', '.join(expand_reg_list(obj.args[1]))})",
     "CallJSRuntime": lambda obj: f"ACCU = {obj.args[0][1:-1]}({', '.join(expand_reg_list(obj.args[1]))})",
     "InvokeIntrinsic": lambda obj: invoke_intrinsic(obj.args),
-    "Construct": lambda obj: f"ACCU = new {obj.args[0]}({', '.join(expand_reg_list(obj.args[1]))})",
+    "Construct": lambda obj: f"ACCU = new {obj.args[0]}({_construct_args(obj)})",
     "ConstructWithSpread": lambda obj: f"ACCU = new {obj.args[0]}({expand_reg_list_spread(obj.args[1])})",
     "ConstructForwardAllArgs": lambda obj: f"ACCU = ConstructForwardAllArgs({obj.args[0]}, ACCU)",
     "FindNonDefaultConstructorOrConstruct": find_non_default_constructor_or_construct,
@@ -174,8 +197,8 @@ operands = {
     "CreateArrayFromIterable": lambda obj: f"ACCU = Array.from(ACCU)",
     "CreateClosure": lambda obj: f"ACCU = new func ConstPool{obj.args[0]}",
     "CreateRestParameter": lambda obj: "ACCU = [...arguments]",
-    "CreateMappedArguments": lambda obj: "ACCU = Array.map(a0)",
-    "CreateUnmappedArguments": lambda obj: f"ACCU = unmapped(a0)",
+    "CreateMappedArguments": lambda obj: "ACCU = arguments",
+    "CreateUnmappedArguments": lambda obj: "ACCU = arguments",
 
     #################
     # Jump operands #

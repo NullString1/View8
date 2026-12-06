@@ -247,24 +247,32 @@ class SharedFunctionInfo:
             text = re.sub(r"^(\s*)this\s*=\s*", r"\1_this = ", text)
             # Replace obj["prop"] with obj.prop (only on valid JS identifiers, not numbers)
             text = prop_re.sub(r'\1.\2', text)
-            # Remove redundant ACCU = call(...) only when it is a standalone call
-            # statement and the next visible line neither consumes ACCU nor exits
-            # a block/branch (where the join point may read ACCU).
+            # Remove redundant `ACCU = call(...)` ONLY when ACCU is provably dead
+            # (unconditionally overwritten or function exits before any read of ACCU).
             stripped = text.strip()
             if stripped.startswith("ACCU = "):
                 call_expr = stripped[7:]
-                next_line = (
-                    visible_lines[idx + 1].decompiled.strip()
-                    if idx + 1 < len(visible_lines)
-                    else ""
-                )
-                next_uses_accu = (
-                    "ACCU" in next_line
-                    or next_line in {"}", "break", "continue"}
-                )
-                if call_re.match(call_expr) and not next_uses_accu:
-                    indent = text[:len(text) - len(text.lstrip())]
-                    text = indent + call_expr
+                if call_re.match(call_expr):
+                    accu_dead = True
+                    crossed_ctrl = False
+                    for j in range(idx + 1, len(visible_lines)):
+                        nxt = visible_lines[j].decompiled.strip()
+                        if "ACCU" in nxt:
+                            if not crossed_ctrl and nxt.startswith("ACCU = ") and "ACCU" not in nxt[7:]:
+                                accu_dead = True
+                            else:
+                                accu_dead = False
+                            break
+                        if not crossed_ctrl and (nxt.startswith(("return ", "throw ")) or nxt in ("return", "throw")):
+                            accu_dead = True
+                            break
+                        if nxt in {"{", "}", "break", "continue"} or nxt.startswith(
+                            ("if ", "if(", "else", "while", "for", "switch", "try", "catch")
+                        ):
+                            crossed_ctrl = True
+                    if accu_dead:
+                        indent = text[:len(text) - len(text.lstrip())]
+                        text = indent + call_expr
             line.decompiled = text
 
         # Fold any statements sandwiched inside a multi-line compound `if ((...`
@@ -343,7 +351,21 @@ RUNNABLE_RUNTIME_SHIM = (
     "};\n"
     "const ToName = (x) => (typeof x === 'symbol' ? x : String(x));\n"
     "const CreateRestParameter = () => [];\n"
+    "const CreatePrivateNameSymbol = (n) => Symbol(n);\n"
+    "const CreatePrivateBrandSymbol = (n) => Symbol(n);\n"
+    "const class_fields_symbol = Symbol('class_fields');\n"
+    "const _closure = {};\n"
+    "const FindNonDefaultConstructorOrConstruct = () => [true, undefined];\n"
 )
+
+
+_JS_RESERVED_WORDS = {
+    "this", "super", "arguments", "new", "default", "class", "function",
+    "return", "var", "let", "const", "if", "else", "for", "while", "do",
+    "switch", "case", "break", "continue", "try", "catch", "finally",
+    "throw", "in", "of", "typeof", "void", "delete", "instanceof",
+    "true", "false", "null", "undefined", "await", "yield", "import", "export",
+}
 
 
 def export_nested_functions(
@@ -437,7 +459,7 @@ def export_nested_functions(
                 iterable = names.values() if isinstance(names, dict) else names
                 for nm in iterable:
                     if isinstance(nm, str) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", nm):
-                        scope_vars.add(nm)
+                        scope_vars.add(f"_{nm}" if nm in _JS_RESERVED_WORDS else nm)
             # Exclude parameter names `a0..aK`
             param_names = {f"a{i}" for i in range(max(0, (sfi.argument_count or 1) - 1))}
             all_locals = sorted((set(own_regs) | scope_vars) - param_names)
