@@ -17,7 +17,7 @@ This enhanced fork brings pure-Python V8 snapshot & `ScopeInfo` analysis, modern
 | **Real-World Upstream Execution** (`scripts/benchmark_realworld_exec.py`) | **675 / 675 (100.0%)** | Full upstream & differential test suites executed on decompiled `--runnable` modules: `ini` (39/39), `brace-expansion` (151/151), `semver` (233/233), `semver/classes` (224/224), `diff` (10/10), `minimatch` (18/18) |
 | **Synthetic Accuracy Suite** (`scripts/benchmark_accuracy.py`) | **60 / 60 (100.0%)** | Syntax + raw & scoped execution match |
 | **Distillation Suite** (`distillation_suite_v9_400.json`) | **420 / 420 (100.0%)** | Syntax + raw & scoped execution match |
-| **Unit & Integration Tests** (`tests/`) | **30 / 30** | Header parsing, snapshot decoding, translation, control flow, idiomatic passes, runnable closures |
+| **Unit & Integration Tests** (`tests/`) | **31 / 31** | Header parsing, snapshot decoding, translation, control flow, idiomatic passes, runnable closures, `async`/`await`, `function*`/`yield`, templates, rest/default params |
 
 ---
 
@@ -114,10 +114,10 @@ function func_check_0x1338ca92fa49(a0)
   - Parent-first topological decompilation and anonymous closure address resolution.
 
 ### 4. Idiomatic JavaScript Reconstruction (`Simplify/idiomatic.py`)
-- Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns), `for (k in obj)` loops, C-style `for (r = 0; r < len; r++)` loops, `while (cond)` loops, and array destructuring (`;[a, b = ""] = iter`).
-- Reconstructs ES6 `class` expressions from `DefineClass(ClassBoilerplate, ...)` (including `extends`, `super(...args)`, static/prototype methods, getters/setters, and constructor alias registers).
-- Reconstructs optional chaining (`x?.prop`), ternary expressions (`cond ? a : b`), short-circuit value assignments (`a && b`, `a || b`), compound assignments (`r++`, `r--`, `r += x`), and inline object/array literal hydration.
-- Formats chained property accesses with dot notation (`process.argv[2]`, `a0.hunks[r2].oldLines`, `Object.prototype.hasOwnProperty.call`), simplifies negated equalities (`!(a === b)` → `a !== b`), inlines single-use staging registers and read-only parameter aliases, eliminates dead `ACCU` / dead stores, and strips implicit void `return undefined`.
+- Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns), `for (k in obj)` loops, C-style `for (r = 0; r < len; r++)` loops, `while (cond)` and `do { ... } while (cond)` loops, `else if` chains, and array destructuring (`;[a, b = ""] = iter`).
+- Reconstructs `async`/`await` (stripping V8's `_AsyncFunctionEnter` outer `try`/`catch` wrapper and per-`await` resume-mode guards), `function*` / `yield` (collapsing `_CreateJSGeneratorObject` / `_CreateIterResultObject` resume switches), ES6 `class` expressions from `DefineClass(ClassBoilerplate, ...)`, ES6 template literals (`` `...${x}...` ``), and `...rest` / default parameters in function signatures.
+- Reconstructs optional chaining (`x?.prop`), ternary expressions (`cond ? a : b`), chained short-circuit value assignments (`a || b || c`, `a && b`), compound assignments (`r++`, `r--`, `r += x`), fluent call chains (`r3.push(a0.slice(r1))`), and inline object/array literal hydration.
+- Formats chained property accesses with dot notation (`process.argv[2]`, `a0.hunks[r2].oldLines`, `Object.prototype.hasOwnProperty.call`), simplifies negated equalities (`!(a === b)` → `a !== b`), strips redundant outer parentheses and dead `Scope[N]` saves, inlines multi-arg staging registers and read-only parameter aliases, eliminates dead `ACCU` / dead stores, and strips implicit void `return undefined`.
 
 ### 5. Nested & Standalone Runnable Output (`--nested`, `--runnable`, `decompile_dump`)
 - **`--nested`**: Hoists child closures into the top of their declaring parent's body using V8's `const_pool` declarer links.
