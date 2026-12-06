@@ -356,6 +356,9 @@ RUNNABLE_RUNTIME_SHIM = (
     "const class_fields_symbol = Symbol('class_fields');\n"
     "const _closure = {};\n"
     "const FindNonDefaultConstructorOrConstruct = () => [true, undefined];\n"
+    "const _getSuperProp = (h, k) => (Object.getPrototypeOf(typeof h === 'function' ? h.prototype : h) || {})[k];\n"
+    "const _forInKeys = (o) => { const k = []; for (const x in o) k.push(x); return k; };\n"
+    "const _forInPrepare = (k) => [k, k, k.length];\n"
 )
 
 

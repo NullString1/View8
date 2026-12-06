@@ -92,10 +92,16 @@ class JumpBlocks:
         ]
         if crossing_catches:
             end = min(crossing_catches)
-        if "\n}\ncatch" in self.code[end].translated:
-            self.code[end].translated = self.code[end].translated.replace("\n}\ncatch", "\n}\n}\ncatch", 1)
-        elif "{" in self.code[end].translated or end in self.jump_table["If"]:
-            self.code[end].translated = "\n}\n" + self.code[end].translated
+        text = self.code[end].translated
+        opens_block = (
+            text.startswith(("{", "\n{", "while ", "try\n", "if (", "switch "))
+            or "\n{" in text
+            or end in self.jump_table["If"]
+        )
+        if "\n}\ncatch" in text:
+            self.code[end].translated = text.replace("\n}\ncatch", "\n}\n}\ncatch", 1)
+        elif opens_block:
+            self.code[end].translated = "\n}\n" + text
         else:
             self.code[end].translated += "\n}\n"
 
@@ -186,6 +192,16 @@ class JumpBlocks:
 
             # Skip If jumps that end in a Jump.
             if continue_jump.type == "If" and continue_jump.end in self.jump_table["Jump"]:
+                continue
+
+            # Do not rewrite a jump inside a nested inner loop as `continue`:
+            # in JS `continue` targets the innermost enclosing loop, whereas a
+            # jump from inside an inner loop to the outer loop's latch is a
+            # `break` out of the inner loop.
+            if any(
+                range_start <= inner.start <= continue_jump.start <= inner.end <= range_end
+                for inner in self.jump_table["Loop"].values()
+            ):
                 continue
 
             # A target block that returns/throws before the JumpLoop latch is an

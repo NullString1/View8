@@ -154,7 +154,7 @@ COMPLEX_CASES = [
             return count;
         }""",
         "v8case_for_in({ a: 1, b: -2, c: 3 });",
-        ["Generator", "return"],
+        ["_forInKeys", "return"],
     ),
     (
         "v8case_for_of",

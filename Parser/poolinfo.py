@@ -306,20 +306,21 @@ def _describe_object(rb, obj: dict, roots, contents, _depth: int = 0):
         res = _decode_bigint(rb, obj)
         if res is not None:
             return res
-    if name == "array_boilerplate_description_map" and _depth <= 3:
+    if name == "array_boilerplate_description_map" and _depth <= 6:
         try:
             children = rb.direct_children(obj)
-            if children:
-                elem_slots = _extract_slots(rb, children[0])
-                payload = bytes(rb.payload)
-                items = []
-                for s in elem_slots[1:]:
-                    d = _describe_slot(rb, children[0], s, payload, roots, contents, _depth + 1)
-                    items.append(clean_pool_value(d) if d is not None else "undefined")
-                return "[" + ", ".join(items) + "]"
+            if not children:
+                return "[]"
+            elem_slots = _extract_slots(rb, children[0])
+            payload = bytes(rb.payload)
+            items = []
+            for s in elem_slots[1:]:
+                d = _describe_slot(rb, children[0], s, payload, roots, contents, _depth + 1)
+                items.append(clean_pool_value(d) if d is not None else "undefined")
+            return "[" + ", ".join(items) + "]"
         except Exception:
             pass
-    if name == "object_boilerplate_description_map" and _depth <= 3:
+    if name == "object_boilerplate_description_map" and _depth <= 6:
         try:
             slots = _extract_slots(rb, obj)
             payload = bytes(rb.payload)
@@ -450,6 +451,10 @@ def clean_pool_value(raw_str: str) -> str:
         return "null"
     if "the_hole_value" in raw_str or "uninitialized_value" in raw_str or raw_str.startswith("<Odd Oddball"):
         return "null"
+    if raw_str == "<root: array_boilerplate_description_map>":
+        return "[]"
+    if raw_str == "<root: object_boilerplate_description_map>":
+        return "{}"
 
     # Unresolved <root: foo_string> -> clean string if recognizable
     m = re.match(r"^<root:\s*([a-zA-Z0-9_]+)_string>$", raw_str)

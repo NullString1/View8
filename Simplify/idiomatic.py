@@ -141,16 +141,25 @@ def _reconstruct_for_of_loops(code):
             i += 1
             continue
 
-        # Expect optional `ACCU = ...` then plain rethrow epilogue: if ((r_mode === 0)) { ... }
-        # (Skip loops with `switch (r_mode)` early-return state machines so semantics stay exact.)
+        # Expect optional `ACCU = ...` then either:
+        # (a) plain rethrow epilogue: `if ((r_mode === 0)) { [ACCU = ...;] throw r_err }`
+        # (b) early-return switch epilogue:
+        #     `switch (r_mode) { default: { break } case (0): { throw r_err } case (1): { return r_err } }`
         ep_hdr = cleanup_close + 1
         if ep_hdr < len(visible) and visible[ep_hdr].decompiled.strip().startswith("ACCU = "):
             ep_hdr += 1
-        if (
-            ep_hdr + 2 >= len(visible)
-            or visible[ep_hdr].decompiled.strip() not in (f"if (({r_mode} === 0))", f"if ({r_mode} === 0)")
-            or visible[ep_hdr + 1].decompiled.strip() != "{"
-        ):
+        if ep_hdr + 2 >= len(visible) or visible[ep_hdr + 1].decompiled.strip() != "{":
+            i += 1
+            continue
+        ep_line = visible[ep_hdr].decompiled.strip()
+        r_err = try_tail[0].split("=")[0].strip() if len(try_tail) >= 2 else None
+        is_plain_ep = ep_line in (f"if (({r_mode} === 0))", f"if ({r_mode} === 0)")
+        is_switch_ep = (
+            ep_line == f"switch ({r_mode})"
+            and r_err is not None
+            and r_err != r_mode
+        )
+        if not is_plain_ep and not is_switch_ep:
             i += 1
             continue
         ep_close = _find_matching_brace(visible, ep_hdr + 1)
@@ -158,13 +167,56 @@ def _reconstruct_for_of_loops(code):
             i += 1
             continue
 
-        # Verify no completion-mode assignment (`r_mode = ...`) inside the loop body
         body_start = k + 8
         body_end = while_close
         mode_re = re.compile(rf"\b{re.escape(r_mode)}\s*=")
-        if any(mode_re.search(visible[b].decompiled) for b in range(body_start, body_end)):
-            i += 1
-            continue
+
+        early_returns = []
+        if is_plain_ep:
+            # Verify no completion-mode assignment (`r_mode = ...`) inside the loop body
+            if any(mode_re.search(visible[b].decompiled) for b in range(body_start, body_end)):
+                i += 1
+                continue
+        else:
+            # Verify the switch epilogue is the standard 0=throw / 1=return completion dispatcher
+            sw_text = "\n".join(visible[t].decompiled.strip() for t in range(ep_hdr + 2, ep_close))
+            if f"case (0):" not in sw_text or f"case (1):" not in sw_text or f"return {r_err}" not in sw_text:
+                i += 1
+                continue
+            if "case (2):" in sw_text:
+                i += 1
+                continue
+            # Match every `r_mode = 1` inside body as either:
+            #   `r_err = <val>; r_mode = 1; break`  OR  `r_mode = 1; r_err = <val>; break`
+            ok_returns = True
+            for b in range(body_start, body_end):
+                s_b = visible[b].decompiled.strip()
+                if not mode_re.search(s_b):
+                    continue
+                if s_b != f"{r_mode} = 1":
+                    ok_returns = False
+                    break
+                # Pattern 1: prev is `r_err = <val>`, next is `break`
+                if (
+                    b - 1 >= body_start
+                    and b + 1 < body_end
+                    and visible[b - 1].decompiled.strip().startswith(f"{r_err} = ")
+                    and visible[b + 1].decompiled.strip() == "break"
+                ):
+                    early_returns.append((b - 1, b, b + 1, visible[b - 1].decompiled.strip()[len(r_err) + 3:]))
+                # Pattern 2: next is `r_err = <val>`, next+1 is `break`
+                elif (
+                    b + 2 < body_end
+                    and visible[b + 1].decompiled.strip().startswith(f"{r_err} = ")
+                    and visible[b + 2].decompiled.strip() == "break"
+                ):
+                    early_returns.append((b, b + 1, b + 2, visible[b + 1].decompiled.strip()[len(r_err) + 3:]))
+                else:
+                    ok_returns = False
+                    break
+            if not ok_returns:
+                i += 1
+                continue
 
         # Determine loop variable:
         # Case A: first body statement is `rV = r_res.value` and `r_res` is not used in rest of body
@@ -216,6 +268,13 @@ def _reconstruct_for_of_loops(code):
             else:
                 i += 1
                 continue
+
+        # Rewrite early-return triples (`r_err = val; r_mode = 1; break` -> `return val`)
+        for idx1, idx2, idx3, ret_val in early_returns:
+            ret_indent = visible[idx1].decompiled[: len(visible[idx1].decompiled) - len(visible[idx1].decompiled.lstrip())]
+            visible[idx1].decompiled = f"{ret_indent}return {ret_val}"
+            visible[idx2].visible = False
+            visible[idx3].visible = False
 
         # Rewrite: emit `for (loop_var of iterable)` + `{`, dedent body by 1 tab, emit `}`
         visible[i].decompiled = f"{indent}for ({loop_var} of {iterable})"
@@ -397,10 +456,14 @@ def _reconstruct_define_class(code):
 
         # Check if `super_ref` is known to be `undefined`
         has_super = super_ref != "undefined"
-        if has_super and i > 0:
-            prev_s = visible[i - 1].decompiled.strip()
-            if prev_s == f"{super_ref} = undefined":
-                has_super = False
+        if has_super:
+            for back in range(i - 1, max(-1, i - 10), -1):
+                prev_s = visible[back].decompiled.strip()
+                if prev_s == f"{super_ref} = undefined":
+                    has_super = False
+                    break
+                if re.match(rf"^{re.escape(super_ref)}\s*=", prev_s):
+                    break
 
         ctor_alias = f"__ctor_{cls_name or 'cls'}_{i}"
         # Parse remaining method / computed-method entries
@@ -440,13 +503,29 @@ def _reconstruct_define_class(code):
         if not valid:
             continue
 
+        # If a preceding line copied `ctor_ref` into a register (`rK = ctor_ref`),
+        # include `rK =` in the assignment chain since V8's DefineClass mutates that
+        # register's constructor object in place.
+        extra_regs = []
+        for back in range(max(0, i - 4), i):
+            m_prev = re.match(rf"^\s*(r\d+)\s*=\s*{re.escape(ctor_ref)}$", visible[back].decompiled)
+            if m_prev and m_prev.group(1) not in extra_regs:
+                extra_regs.append(m_prev.group(1))
+
         ext_clause = f" extends {super_ref}" if has_super else ""
         name_part = f" {cls_name}" if cls_name else ""
-        lhs_prefix = f"{lhs_reg} = " if lhs_reg else "ACCU = "
+        lhs_parts = ["ACCU"]
+        if lhs_reg and lhs_reg != "ACCU":
+            lhs_parts.append(lhs_reg)
+        for er in extra_regs:
+            if er not in lhs_parts:
+                lhs_parts.append(er)
+        lhs_parts.append(ctor_ref)
+        lhs_prefix = " = ".join(lhs_parts) + " = "
         body_str = "\n".join(members)
         line.decompiled = (
             f"{indent}const {ctor_alias} = {ctor_ref}\n"
-            f"{indent}{lhs_prefix}{ctor_ref} = class{name_part}{ext_clause}\n"
+            f"{indent}{lhs_prefix}class{name_part}{ext_clause}\n"
             f"{indent}{{\n{body_str}\n{indent}}}"
         )
 

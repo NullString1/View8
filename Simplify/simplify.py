@@ -28,6 +28,11 @@ def get_block_type(idx, lines):
 
 
 def reg_is_constant(reg, value):
+    # Function parameters (`a0`, `a1`, ...) may be reassigned inside loops or
+    # read across iterations; never fold away parameter assignments.
+    if reg.startswith("a"):
+        return False
+
     # Variable is ACCU
     if reg.startswith(("ACCU", "CASE_")):
         return True
@@ -87,9 +92,14 @@ def close_loop_reg_scope(prev_reg_scope, reg_scope):
     for k, v in reg_scope.items():
         if isinstance(v, int):
             continue
-        if v.was_overwritten and len(v.all_initialized_index) > 1 and k in prev_reg_scope and not prev_reg_scope[k].was_overwritten:
-            prev_reg_scope[k].was_overwritten = True
-            prev_reg_scope[k].all_initialized_index += reg_scope[k].all_initialized_index[1:]
+        if k in prev_reg_scope and not prev_reg_scope[k].was_overwritten:
+            if v.was_overwritten and len(v.all_initialized_index) > 1:
+                prev_reg_scope[k].was_overwritten = True
+                prev_reg_scope[k].all_initialized_index += reg_scope[k].all_initialized_index[1:]
+            elif getattr(v, "was_read_unsubstituted", False):
+                # Keep the pre-loop initialization visible if the loop body
+                # still references `k` directly.
+                prev_reg_scope[k].was_overwritten = True
 
 
 class Register:
@@ -505,6 +515,7 @@ class SimplifyCode:
                 return reg_scope[reg].value
 
             # If the reg was overwritten and now used again, ensure all all_initialized_index are set to visible
+            reg_scope[reg].was_read_unsubstituted = True
             for idx in reg_scope[reg].all_initialized_index:
                 self.code[idx].visible = True
             return reg
@@ -645,29 +656,40 @@ class SimplifyCode:
         # Fix the context var with context stack index
         line = self.replace_scope_stack_with_idx(line, reg_scope, prev_reg_scope)
 
-        # V8 13's FindNonDefaultConstructorOrConstruct writes two output
-        # registers at once.  Treat the pair as an assignment so stale register
-        # values are not substituted into the left-hand side.  The two outputs
-        # have different semantics, so invalidate both register values instead
-        # of pretending that either one equals the whole RHS expression.
-        pair_match = re.match(r"^\[([ra]\d+),\s*([ra]\d+)\] = (.+)$", line)
-        if pair_match:
-            reg1, reg2, value = pair_match.groups()
-            value = self.replace_reg_with_constant(value, reg_scope)
-            self.add_reg_to_reg_scope(
-                reg1, "", reg_scope, prev_reg_scope, overwritten_regs
-            )
-            self.add_reg_to_reg_scope(
-                reg2, "", reg_scope, prev_reg_scope, overwritten_regs
-            )
-            return f";[{reg1}, {reg2}] = {value}"
+        # Destructuring assignments (FindNonDefaultConstructorOrConstruct writes
+        # 2 outputs; ForInPrepare writes 3 outputs). Treat the list as an
+        # assignment so stale register values are not substituted into the LHS,
+        # and invalidate each output register.
+        destr_match = re.match(r"^\[([ra]\d+(?:,\s*[ra]\d+)+)\] = (.+)$", line)
+        if destr_match:
+            regs = [r.strip() for r in destr_match.group(1).split(",")]
+            value = self.replace_reg_with_constant(destr_match.group(2), reg_scope)
+            for reg in regs:
+                self.add_reg_to_reg_scope(
+                    reg, "", reg_scope, prev_reg_scope, overwritten_regs
+                )
+            return f";[{', '.join(regs)}] = {value}"
 
         # replace constant regs
         if not re.search(r"^(ACCU|CASE_\d+|[ra]\d+) = ", line):
             simplified_return = self.simplify_return_line(line, reg_scope)
             if simplified_return is not None:
                 return simplified_return
-            return self.replace_reg_with_constant(line, reg_scope)
+            res = self.replace_reg_with_constant(line, reg_scope)
+            # Property mutations (`delete obj[k]` or `obj[k] = val`) invalidate
+            # cached property reads on the same object in reg_scope so later
+            # reads don't re-evaluate the mutated property (without clobbering
+            # unrelated receiver method lookups like `r2 = r3["concat"]`).
+            m_mut = re.match(
+                r"^(?:delete\s+)?((?:[A-Za-z_$][\w$]*|Scope\[\d+\]\[\d+\]|<this>))\[",
+                res,
+            )
+            if m_mut:
+                mut_obj = m_mut.group(1)
+                for k, v in reg_scope.items():
+                    if not isinstance(v, int) and f"{mut_obj}[" in v.value:
+                        v.was_overwritten = True
+            return res
 
         reg, value = line.split(" = ", 1)
         raw_rhs = value

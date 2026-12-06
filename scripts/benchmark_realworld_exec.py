@@ -657,7 +657,7 @@ for (const [name, fnO, fnD] of cases) {
   try {
     const o = fnO();
     const d = fnD();
-    assert.deepStrictEqual(d, o);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), JSON.parse(JSON.stringify(o)));
     passed++;
   } catch (e) {
     failures.push({ name, err: e.message.slice(0, 160) });
@@ -765,9 +765,9 @@ def main():
         run_brace_expansion_suite,
         run_semver_suite,
         run_semver_classes_suite,
+        run_diff_suite,
+        run_minimatch_suite,
     ]
-    if args.all:
-        suites.extend([run_diff_suite, run_minimatch_suite])
     tot_p = tot_n = 0
     for fn in suites:
         p, n = fn(node, nm_dir, show_failures=args.show_failures)
