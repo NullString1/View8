@@ -367,6 +367,132 @@ def _reconstruct_for_loops(code):
         i += 1
 
 
+_FOR_IN_OBJ_RE = re.compile(r"^(\s*)(r\d+)\s*=\s*Object\((.+)\)$")
+_FOR_IN_PREP_RE = re.compile(
+    r"^\s*;\[(r\d+),\s*(r\d+),\s*(r\d+)\]\s*=\s*_forInPrepare\(_forInKeys\((r\d+)\)\)$"
+)
+
+
+def _reconstruct_for_in_loops(code):
+    """Collapse V8's ForInEnumerate/ForInPrepare/while(true)/ForInNext/ForInStep
+    sequence into an idiomatic `for (rKey in target) { ... }` loop.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    i = 0
+    while i < len(visible):
+        m_obj = _FOR_IN_OBJ_RE.match(visible[i].decompiled)
+        if not m_obj or i + 6 >= len(visible):
+            i += 1
+            continue
+
+        indent, r_obj, target = m_obj.groups()
+        m_prep = _FOR_IN_PREP_RE.match(visible[i + 1].decompiled)
+        if not m_prep or m_prep.group(4) != r_obj:
+            i += 1
+            continue
+        r_keys, r_type, r_len, _ = m_prep.groups()
+
+        m_idx = re.match(r"^\s*(r\d+)\s*=\s*0$", visible[i + 2].decompiled)
+        if not m_idx:
+            i += 1
+            continue
+        r_idx = m_idx.group(1)
+
+        if visible[i + 3].decompiled.strip() != "while (true)":
+            i += 1
+            continue
+        if visible[i + 4].decompiled.strip() != "{":
+            i += 1
+            continue
+        close_idx = _find_matching_brace(visible, i + 4)
+        if close_idx is None or close_idx < i + 7:
+            i += 1
+            continue
+
+        if visible[i + 5].decompiled.strip() != f"if ({r_idx} >= {r_len}) break":
+            i += 1
+            continue
+        if visible[close_idx - 1].decompiled.strip() != f"{r_idx} = ({r_idx} + 1)":
+            i += 1
+            continue
+
+        # Match either Form 1 (`if (rKeys[rIdx] != undefined) { rKey = rKeys[rIdx]; ... }`)
+        # or Form 2 (`if (rKeys[rIdx] == undefined) continue; rKey = rKeys[rIdx]; ...`).
+        line6 = visible[i + 6].decompiled.strip()
+        key_expr = f"{r_keys}[{r_idx}]"
+        form = None
+        if line6 == f"if ({key_expr} != undefined)" and i + 8 < close_idx and visible[i + 7].decompiled.strip() == "{":
+            inner_close = _find_matching_brace(visible, i + 7)
+            if inner_close == close_idx - 2:
+                form = 1
+                key_assign_idx = i + 8
+                body_start = i + 9
+                body_end = inner_close
+        elif line6 == f"if ({key_expr} == undefined) continue" and i + 7 < close_idx - 1:
+            form = 2
+            key_assign_idx = i + 7
+            body_start = i + 8
+            body_end = close_idx - 1
+
+        if form is None:
+            i += 1
+            continue
+
+        m_key = re.match(rf"^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*{re.escape(key_expr)}$", visible[key_assign_idx].decompiled)
+        if not m_key:
+            i += 1
+            continue
+        r_key = m_key.group(1)
+
+        # Ensure internal iterator registers are not referenced inside the body
+        internal_re = re.compile(rf"\b(?:{re.escape(r_keys)}|{re.escape(r_type)}|{re.escape(r_len)}|{re.escape(r_idx)})\b")
+        if any(internal_re.search(visible[b].decompiled) for b in range(body_start, body_end)):
+            i += 1
+            continue
+
+        # Hide setup lines and loop boilerplate
+        visible[i].visible = False
+        visible[i + 1].visible = False
+        visible[i + 2].visible = False
+        visible[i + 5].visible = False
+        visible[i + 6].visible = False
+        visible[key_assign_idx].visible = False
+        visible[close_idx - 1].visible = False
+
+        if form == 1:
+            visible[i + 7].visible = False
+            visible[body_end].visible = False
+            # Dedent inner body by 1 tab level
+            for b in range(body_start, body_end):
+                if visible[b].decompiled.startswith("\t"):
+                    visible[b].decompiled = visible[b].decompiled[1:]
+
+        # Check if wrapped directly in V8's redundant `if (target != undefined) { ... }` guard
+        dedent_outer = False
+        if (
+            i >= 2
+            and close_idx + 1 < len(visible)
+            and visible[i - 2].decompiled.strip() == f"if ({target} != undefined)"
+            and visible[i - 1].decompiled.strip() == "{"
+            and _find_matching_brace(visible, i - 1) == close_idx + 1
+        ):
+            outer_indent = re.match(r"^(\s*)", visible[i - 2].decompiled).group(1)
+            visible[i - 2].visible = False
+            visible[i - 1].visible = False
+            visible[close_idx + 1].visible = False
+            visible[i + 3].decompiled = f"{outer_indent}for ({r_key} in {target})"
+            dedent_outer = True
+        else:
+            visible[i + 3].decompiled = f"{indent}for ({r_key} in {target})"
+
+        if dedent_outer:
+            for b in range(i + 4, close_idx + 1):
+                if visible[b].visible and visible[b].decompiled.startswith("\t"):
+                    visible[b].decompiled = visible[b].decompiled[1:]
+
+        i = close_idx + 1
+
+
 def _strip_redundant_if_parens(line_text):
     """Simplify `if ((expr))` -> `if (expr)` when the inner parens wrap the whole condition."""
     m = re.match(r"^(\s*if\s*)\(\((.+)\)\)(\s*(?:break|continue)?)$", line_text)
@@ -535,6 +661,7 @@ def apply_idiomatic_passes(code):
     if not code:
         return
     _reconstruct_for_of_loops(code)
+    _reconstruct_for_in_loops(code)
     _reconstruct_for_loops(code)
     _reconstruct_define_class(code)
     _eliminate_dead_stores(code)
