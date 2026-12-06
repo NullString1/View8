@@ -714,8 +714,12 @@ def _is_accu_dead_from(visible, start_idx, stop_idx=None):
     accu_re = re.compile(r"\bACCU\b")
     for j in range(start_idx, n):
         s = visible[j].decompiled.strip()
-        if not s or s == "{" or s == "}":
+        if not s:
             continue
+        if s in ("{", "}"):
+            if stop_idx is None:
+                return not _accu_read_in_range(visible, j, len(visible))
+            return False
         if s.startswith("ACCU = "):
             rhs = s[len("ACCU = "):]
             return not accu_re.search(rhs)
@@ -723,9 +727,11 @@ def _is_accu_dead_from(visible, start_idx, stop_idx=None):
             return not accu_re.search(s)
         if accu_re.search(s):
             return False
-        if s.startswith(("else", "catch", "finally", "while", "for", "switch", "case", "default", "break", "continue")):
-            return False
-        if s.startswith("if ") or s.startswith("if("):
+        if s.startswith(("else", "catch", "finally", "while", "for", "switch", "case", "default", "break", "continue", "if ", "if(")):
+            # Conservative fallback: if ACCU is never read anywhere in the rest of
+            # the function, no branch or loop can read the value from before `j`.
+            if stop_idx is None:
+                return not _accu_read_in_range(visible, j, len(visible))
             return False
     # Reached end of function body without reading ACCU
     return stop_idx is None
@@ -777,9 +783,108 @@ def _accu_read_in_range(visible, start_idx, end_idx):
     return False
 
 
-_SHORT_CIRCUIT_ACCU_RE = re.compile(
-    r"((?:&&|\|\|)\s*\()ACCU\s*=\s*([^,()]+|\([^)]*\)),\s*(!?\s*\2\b(?:\s*(?:==|!=|===|!==|<|<=|>|>=)\s*[^)]+)?)\)"
-)
+def _split_top_level_commas(text):
+    """Split `text` on commas outside parentheses, brackets, braces, strings, and regexes."""
+    parts = []
+    cur = []
+    depth = 0
+    in_quote = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                cur.append(text[i])
+            elif ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", "`"):
+            in_quote = ch
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == "/" and (not cur or cur[-1] in " =(,![&|?:+-*%^~"):
+            # Skip regex literal so commas inside `/a{1,2}/` don't split
+            cur.append(ch)
+            i += 1
+            in_cls = False
+            while i < n:
+                rc = text[i]
+                cur.append(rc)
+                if rc == "\\" and i + 1 < n:
+                    i += 1
+                    cur.append(text[i])
+                elif rc == "[":
+                    in_cls = True
+                elif rc == "]":
+                    in_cls = False
+                elif rc == "/" and not in_cls:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur).strip())
+    return parts
+
+
+def _clean_short_circuit_clause(line_text):
+    """Simplify `(rK = /regex/, ACCU = expr, expr)` -> `(expr_with_regex)` in compound `if` lines."""
+    m = re.match(r"^(\s*(?:&&|\|\|)\s*\()(.+?)(\)+)$", line_text)
+    if not m:
+        return line_text
+    prefix, inner, suffix = m.groups()
+    if "ACCU = " not in inner and not re.search(r"r\d+\s*=\s*/", inner):
+        return line_text
+    parts = _split_top_level_commas(inner)
+    if len(parts) < 2:
+        return line_text
+
+    # 1. Remove redundant `ACCU = expr` immediately followed by `expr` or `!expr` / `!(expr)`
+    cleaned = []
+    idx = 0
+    while idx < len(parts):
+        p = parts[idx]
+        if p.startswith("ACCU = ") and idx + 1 < len(parts):
+            rhs = p[len("ACCU = "):].strip()
+            nxt = parts[idx + 1].strip()
+            if (
+                nxt == rhs
+                or nxt == f"!{rhs}"
+                or nxt == f"!({rhs})"
+                or nxt.startswith(f"{rhs} ")
+                or nxt.startswith(f"({rhs})")
+            ):
+                idx += 1
+                continue
+        cleaned.append(p)
+        idx += 1
+
+    # 2. Inline single-use regex literal staging register `(rK = /.../, expr_using_rK)`
+    if len(cleaned) == 2:
+        m_rx = re.match(r"^(r\d+)\s*=\s*(/(?:\\.|[^/\\])+/[a-z]*)$", cleaned[0])
+        if m_rx:
+            reg, rx = m_rx.groups()
+            reg_re = re.compile(rf"\b{re.escape(reg)}\b")
+            if len(reg_re.findall(cleaned[1])) == 1:
+                cleaned = [reg_re.sub(lambda _: rx, cleaned[1], count=1)]
+
+    return f"{prefix}{', '.join(cleaned)}{suffix}"
 
 
 def _eliminate_dead_accu_around_if(code):
@@ -802,11 +907,11 @@ def _eliminate_dead_accu_around_if(code):
         if body_reads_accu or not _is_accu_dead_from(visible, end_idx):
             continue
 
-        # 1. Strip `ACCU = expr,` inside multi-line short-circuit clauses of this `if`
+        # 1. Strip `ACCU = expr,` and staging regexes inside multi-line short-circuit clauses
         hdr_end = open_idx if open_idx is not None else end_idx
         for h in range(i, hdr_end):
-            if "ACCU = " in visible[h].decompiled:
-                visible[h].decompiled = _SHORT_CIRCUIT_ACCU_RE.sub(r"\1\3)", visible[h].decompiled)
+            if "ACCU = " in visible[h].decompiled or re.search(r"r\d+\s*=\s*/", visible[h].decompiled):
+                visible[h].decompiled = _clean_short_circuit_clause(visible[h].decompiled)
 
         # 2. Hide preceding `ACCU = expr` if `ACCU` is not read in the `if` header
         #    and `expr` is either pure or already evaluated inside the `if` condition.
@@ -818,6 +923,76 @@ def _eliminate_dead_accu_around_if(code):
                 if not re.search(r"\bACCU\b", hdr_text):
                     if "(" not in rhs or rhs in hdr_text or rhs.strip("()") in hdr_text:
                         visible[i - 1].visible = False
+
+
+def _reconstruct_short_circuit_assign(code):
+    """Collapse short-circuit value assignments:
+      `ACCU = expr; if (expr) { ACCU = rhs }`  -> `ACCU = (expr && rhs)`
+      `ACCU = expr; if (!expr) { ACCU = rhs }` -> `ACCU = (expr || rhs)`
+    and fold into an immediately following `r = ACCU` or `return ACCU` when `ACCU` is dead after.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    i = 0
+    n = len(visible)
+    while i < n:
+        s0 = visible[i].decompiled.strip()
+        if not s0.startswith("ACCU = ") or i + 4 >= n:
+            i += 1
+            continue
+        lhs_expr = s0[len("ACCU = "):].strip()
+        if "ACCU" in lhs_expr or not lhs_expr:
+            i += 1
+            continue
+
+        # Allow 0..2 pure register saves between `ACCU = expr` and `if (...)`? No, require direct adjacency
+        if_s = visible[i + 1].decompiled.strip()
+        op = None
+        if if_s == f"if ({lhs_expr})" or if_s == f"if (({lhs_expr}))":
+            op = "&&"
+        elif if_s == f"if (!{lhs_expr})" or if_s == f"if (!({lhs_expr}))":
+            op = "||"
+        if op is None:
+            i += 1
+            continue
+
+        if (
+            visible[i + 2].decompiled.strip() != "{"
+            or not visible[i + 3].decompiled.strip().startswith("ACCU = ")
+            or visible[i + 4].decompiled.strip() != "}"
+        ):
+            i += 1
+            continue
+        # Must not be followed by `else`
+        if i + 5 < n and visible[i + 5].decompiled.strip() == "else":
+            i += 1
+            continue
+
+        rhs_expr = visible[i + 3].decompiled.strip()[len("ACCU = "):].strip()
+        if "ACCU" in rhs_expr or len(lhs_expr) + len(rhs_expr) > 120:
+            i += 1
+            continue
+
+        indent = re.match(r"^(\s*)", visible[i].decompiled).group(1)
+        combined = f"({lhs_expr} {op} {rhs_expr})"
+        for k in range(i + 1, i + 5):
+            visible[k].visible = False
+
+        if i + 5 < n and _is_accu_dead_from(visible, i + 6):
+            nxt_s = visible[i + 5].decompiled.strip()
+            m_r = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*ACCU$", nxt_s)
+            if m_r:
+                visible[i].decompiled = f"{indent}{m_r.group(1)} = {combined}"
+                visible[i + 5].visible = False
+                i += 6
+                continue
+            if nxt_s == "return ACCU":
+                visible[i].decompiled = f"{indent}return {combined}"
+                visible[i + 5].visible = False
+                i += 6
+                continue
+
+        visible[i].decompiled = f"{indent}ACCU = {combined}"
+        i += 5
 
 
 def _reconstruct_array_destructuring(code):
@@ -1105,6 +1280,202 @@ def _reconstruct_optional_chaining_and_ternary(code):
         i += 1
 
 
+_NEG_EQ_RE = re.compile(
+    r"!\(\(?([^()=!<>&|]+?)\s*(===|!==|==|!=)\s*([^()=!<>&|]+?)\)?\)"
+)
+_NEG_EQ_INVERT = {"===": "!==", "!==": "===", "==": "!=", "!=": "=="}
+_NEG_SIMPLE_RE = re.compile(r"!\(([A-Za-z_$][A-Za-z0-9_$.]*)\)")
+
+
+def _simplify_negated_comparisons(code):
+    """Rewrite `!(a === b)` / `!((a === b))` -> `(a !== b)` and `!(ident)` -> `!ident`."""
+    for line in code:
+        if not (line.visible and line.decompiled) or "!(" not in line.decompiled:
+            continue
+        text = line.decompiled
+        # Only rewrite when matched parens are balanced (double-wrapped `!((a === b))`
+        # vs single-wrapped `!(a === b)`).
+        def _repl_eq(m):
+            full = m.group(0)
+            lhs, op, rhs = m.group(1).strip(), m.group(2), m.group(3).strip()
+            # Ensure we didn't mismatch `!((a === b)` missing a closing paren
+            if full.count("(") != full.count(")"):
+                return full
+            return f"({lhs} {_NEG_EQ_INVERT[op]} {rhs})"
+
+        text = _NEG_EQ_RE.sub(_repl_eq, text)
+        text = _NEG_SIMPLE_RE.sub(r"!\1", text)
+        # Clean `if ((a !== b))` -> `if (a !== b)`
+        if text.strip().startswith("if (("):
+            text = _strip_redundant_if_parens(text)
+        line.decompiled = text
+
+
+_PURE_STAGING_RHS_RE = re.compile(
+    r"^(?:"
+    r"/(?:\\.|[^/\\])+/[a-z]*|"
+    r'"(?:[^"\\]|\\.)*"|'
+    r"'(?:[^'\\]|\\.)*'|"
+    r"-?\d+(?:\.\d+)?|true|false|null|undefined|"
+    r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[(?:[A-Za-z_$][A-Za-z0-9_$]*|\d+)\])*|"
+    r"\([A-Za-z0-9_$.\[\]\"' ]+\s*[+\-*/%&|^]\s*[A-Za-z0-9_$.\[\]\"' ]+\)"
+    r")$"
+)
+
+
+def _is_reg_dead_after(visible, reg, start_idx):
+    """Conservative check: return True if `reg` is overwritten before being read
+    (or never read in the rest of the function) and not read before being written
+    inside an enclosing loop.
+    """
+    reg_re = re.compile(rf"\b{re.escape(reg)}\b")
+    n = len(visible)
+    # Walk forward in straight-line code first
+    for j in range(start_idx, n):
+        s = visible[j].decompiled.strip()
+        if not s:
+            continue
+        if s in ("{", "}") or _CTRL_BOUNDARY_RE.match(s):
+            return not any(reg_re.search(visible[k].decompiled) for k in range(j, n))
+        if s.startswith(("return ", "throw ")) or s in ("return", "throw"):
+            return not reg_re.search(s)
+        m_a = re.match(rf"^{re.escape(reg)}\s*=\s*(.+)$", s)
+        if m_a:
+            return not reg_re.search(m_a.group(1))
+        if reg_re.search(s):
+            return False
+    return True
+
+
+def _inline_single_use_staging_regs(code):
+    """Inline single-use pure staging registers (`rK = expr`) into the immediately
+    following statement when `rK` is referenced once as an r-value and dead afterward.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    n = len(visible)
+    for i in range(n - 1):
+        if not visible[i].visible:
+            continue
+        m = re.match(r"^(\s*)(r\d+)\s*=\s*(.+)$", visible[i].decompiled)
+        if not m:
+            continue
+        _, reg, rhs = m.groups()
+        rhs = rhs.strip()
+        if not _PURE_STAGING_RHS_RE.match(rhs):
+            continue
+        reg_re = re.compile(rf"\b{re.escape(reg)}\b")
+        if reg_re.search(rhs):
+            continue
+
+        nxt = visible[i + 1].decompiled
+        nxt_s = nxt.strip()
+        if (
+            not nxt_s
+            or nxt_s in ("{", "}")
+            or nxt_s.startswith(("while", "for", "switch", "try", "catch", "else", "class ", "const __ctor_"))
+            or "DefineClass(" in nxt_s
+            or "\n" in nxt
+        ):
+            continue
+
+        # Must appear exactly once in `nxt`
+        matches = list(reg_re.finditer(nxt))
+        if len(matches) != 1:
+            continue
+
+        # Must NOT be mutated on the LHS (`rK = ...`, `rK.x = ...`, `rK[...] = ...`, `rK++`, `;[rK, ...]`)
+        pos = matches[0].start()
+        before = nxt[:pos]
+        after = nxt[matches[0].end():]
+        if re.match(r"^\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)", after):
+            continue
+        if re.search(r";\[[^\]]*$", before):
+            continue
+        if before.strip() == "" and re.match(r"^(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]]+\])*\s*=(?!=)", after):
+            continue
+        # Do not inline a regex/number/literal as a method call receiver (`/.../.test` is fine, `123.toString` isn't)
+        if after.startswith(".") and re.match(r"^-?\d", rhs):
+            continue
+        # Do not inline into `for (rK ...)` or `delete rK[...]` where `rK` is target
+        if nxt_s.startswith("delete ") and pos < nxt.find("["):
+            continue
+        # Avoid comma expressions that could reorder side effects
+        if "," in nxt_s and ("(" not in nxt_s or nxt_s.startswith("if ")):
+            continue
+        # Keep lines readable
+        if len(nxt) + len(rhs) > 120:
+            continue
+
+        if not _is_reg_dead_after(visible, reg, i + 2):
+            continue
+
+        visible[i + 1].decompiled = nxt[:pos] + rhs + after
+        visible[i].visible = False
+
+
+def _eliminate_param_aliases(code):
+    """Eliminate read-only parameter aliases (`rK = aN`) at the top of a function
+    when neither `rK` nor `aN` is ever reassigned in the function.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    if len(visible) < 3 or visible[0].decompiled.strip() != "{":
+        return
+
+    # Collect candidate `rK = aN` lines at the top of the function (before any control flow)
+    candidates = []
+    for idx in range(1, min(12, len(visible))):
+        s = visible[idx].decompiled.strip()
+        if _CTRL_BOUNDARY_RE.match(s):
+            break
+        m = re.match(r"^(r\d+)\s*=\s*(a\d+)$", s)
+        if m:
+            candidates.append((idx, m.group(1), m.group(2)))
+
+    if not candidates:
+        return
+
+    for idx, reg, param in candidates:
+        # Ensure neither `reg` nor `param` is ever assigned/mutated anywhere else
+        reg_write_re = re.compile(
+            rf"(?:^|\W)(?:{re.escape(reg)}\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)|(?:\+\+|--)\s*{re.escape(reg)}\b)"
+        )
+        param_write_re = re.compile(
+            rf"(?:^|\W)(?:{re.escape(param)}\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)|(?:\+\+|--)\s*{re.escape(param)}\b)"
+        )
+        destr_re = re.compile(rf";\[[^\]]*\b(?:{re.escape(reg)}|{re.escape(param)})\b[^\]]*\]\s*=")
+        for_in_of_re = re.compile(rf"\bfor\s*\(\s*(?:{re.escape(reg)}|{re.escape(param)})\s+(?:in|of)\b")
+
+        mutated = False
+        for k, line in enumerate(visible):
+            if k == idx:
+                continue
+            txt = line.decompiled
+            if (
+                reg_write_re.search(txt)
+                or param_write_re.search(txt)
+                or destr_re.search(txt)
+                or for_in_of_re.search(txt)
+            ):
+                mutated = True
+                break
+        if mutated:
+            continue
+
+        reg_word_re = re.compile(rf"\b{re.escape(reg)}\b")
+        visible[idx].visible = False
+        for k in range(idx + 1, len(visible)):
+            if visible[k].visible and reg in visible[k].decompiled:
+                visible[k].decompiled = reg_word_re.sub(param, visible[k].decompiled)
+
+
+def _strip_trailing_return_undefined(code):
+    """Hide V8's implicit trailing `return undefined` at the end of a function body."""
+    visible = [l for l in code if l.visible and l.decompiled]
+    if len(visible) >= 3 and visible[-1].decompiled.strip() == "}":
+        if visible[-2].decompiled == "\treturn undefined":
+            visible[-2].visible = False
+
+
 def _strip_redundant_if_parens(line_text):
     """Simplify `if ((expr))` -> `if (expr)` when the inner parens wrap the whole condition."""
     m = re.match(r"^(\s*if\s*)\(\((.+)\)\)(\s*(?:break|continue)?)$", line_text)
@@ -1281,6 +1652,11 @@ def apply_idiomatic_passes(code):
     _reconstruct_define_class(code)
     _hydrate_literals(code)
     _reconstruct_optional_chaining_and_ternary(code)
+    _reconstruct_short_circuit_assign(code)
     _eliminate_dead_accu_around_if(code)
     _simplify_compound_assignments(code)
+    _simplify_negated_comparisons(code)
+    _eliminate_param_aliases(code)
+    _inline_single_use_staging_regs(code)
     _eliminate_dead_stores(code)
+    _strip_trailing_return_undefined(code)
