@@ -114,10 +114,10 @@ function func_check_0x1338ca92fa49(a0)
   - Parent-first topological decompilation and anonymous closure address resolution.
 
 ### 4. Idiomatic JavaScript Reconstruction (`Simplify/idiomatic.py`)
-- Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns).
-- Reconstructs C-style `for (r = 0; r < len; r++)` loops.
+- Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns), `for (k in obj)` loops, C-style `for (r = 0; r < len; r++)` loops, `while (cond)` loops, and array destructuring (`;[a, b = ""] = iter`).
 - Reconstructs ES6 `class` expressions from `DefineClass(ClassBoilerplate, ...)` (including `extends`, `super(...args)`, static/prototype methods, getters/setters, and constructor alias registers).
-- Formats property accesses with dot notation (`process.argv[2]`, `a0.length`, `console.log`), folds redundant `ACCU = ...` call statements, and cleans up dead stores and double parentheses.
+- Reconstructs optional chaining (`x?.prop`), ternary expressions (`cond ? a : b`), short-circuit value assignments (`a && b`, `a || b`), compound assignments (`r++`, `r--`, `r += x`), and inline object/array literal hydration.
+- Formats chained property accesses with dot notation (`process.argv[2]`, `a0.hunks[r2].oldLines`, `Object.prototype.hasOwnProperty.call`), simplifies negated equalities (`!(a === b)` → `a !== b`), inlines single-use staging registers and read-only parameter aliases, eliminates dead `ACCU` / dead stores, and strips implicit void `return undefined`.
 
 ### 5. Nested & Standalone Runnable Output (`--nested`, `--runnable`, `decompile_dump`)
 - **`--nested`**: Hoists child closures into the top of their declaring parent's body using V8's `const_pool` declarer links.
