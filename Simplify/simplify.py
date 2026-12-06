@@ -299,6 +299,8 @@ class SimplifyCode:
             }:
                 context_opcodes.append((index, opcode))
 
+        self.sfi.created_contexts = sorted(set(self.context_id_by_line.values()))
+
         # The overwhelmingly common case is one function context activated at
         # entry and never popped.  It is path-insensitive and does not justify a
         # CFG walk over very large generated functions.

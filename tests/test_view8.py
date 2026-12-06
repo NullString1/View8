@@ -612,14 +612,52 @@ Bytecode (size = 15)
             text=True,
         )
         self.assertEqual(chk.returncode, 0, f"Decompiled JS failed to parse:\n{chk.stderr}\n{out}")
-        # Verify the decompiled JS parses cleanly with V8
-        chk = subprocess.run(
-            [node, "-e", 'const vm = require("vm"); new vm.Script(require("fs").readFileSync(0, "utf8"));'],
-            input=out,
+
+    def test_runnable_mode_returned_closures_and_recursion(self):
+        import re
+        import shutil
+        import subprocess
+        from view8 import decompile_dump
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node binary available on PATH")
+
+        src = (
+            "function makeAdder(x) {\n"
+            "  return function(y) { return x + y; };\n"
+            "}\n"
+            "function recFilter(arr, limit) {\n"
+            "  if (limit <= 0) return arr;\n"
+            "  const filtered = arr.filter(v => v >= limit);\n"
+            "  return recFilter(filtered, limit - 1).concat([limit]);\n"
+            "}\n"
+            "makeAdder(1)(2); recFilter([1, 2, 3], 2);\n"
+        )
+        proc = subprocess.run(
+            [node, "--no-lazy", "--print-bytecode", "-e", src],
             capture_output=True,
             text=True,
+            check=True,
         )
-        self.assertEqual(chk.returncode, 0, f"Decompiled JS failed to parse:\n{chk.stderr}\n{out}")
+        runnable_js = decompile_dump(proc.stdout, runnable=True)
+        m_adder = re.search(r"function\s+(func_makeAdder_0x[0-9a-f]+)\(", runnable_js)
+        m_rec = re.search(r"function\s+(func_recFilter_0x[0-9a-f]+)\(", runnable_js)
+        self.assertIsNotNone(m_adder)
+        self.assertIsNotNone(m_rec)
+        # Execute the decompiled JS directly in Node and verify true per-call lexical closures
+        driver = (
+            runnable_js
+            + "\n"
+            + f"const recFilter = {m_rec.group(1)};\n"
+            + f"const f10 = {m_adder.group(1)}(10);\n"
+            + f"const f20 = {m_adder.group(1)}(20);\n"
+            + "if (f10(5) !== 15 || f20(5) !== 25) throw new Error('closure mismatch: ' + f10(5) + ',' + f20(5));\n"
+            + "const r = recFilter([1, 2, 3, 4], 2);\n"
+            + "if (JSON.stringify(r) !== '[2,3,4,1,2]') throw new Error('rec mismatch: ' + JSON.stringify(r));\n"
+        )
+        res = subprocess.run([node], input=driver, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Runnable JS execution failed:\n{res.stderr}\n{runnable_js[:1200]}")
 
 
 if __name__ == '__main__':

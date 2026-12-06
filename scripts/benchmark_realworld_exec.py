@@ -30,18 +30,6 @@ from view8 import decompile, propagate_global_scope  # noqa: E402
 
 CACHE_DIR = "/tmp/view8_upstream_tests"
 
-_RUNTIME_SHIM = r"""
-const Scope = new Proxy({}, { get(t, k) { return (t[k] ??= []); } });
-const GetIterator = (x) => {
-  const it = x[Symbol.iterator]();
-  if (it && typeof it.next === 'function') it.next = it.next.bind(it);
-  if (it && typeof it.return === 'function') it.return = it.return.bind(it);
-  return it;
-};
-const ToName = (x) => (typeof x === 'symbol' ? x : String(x));
-const CreateRestParameter = () => [];
-"""
-
 
 def _find_npm_node_modules(node_bin: str) -> str:
     node_root = os.path.dirname(os.path.dirname(node_bin))
@@ -135,53 +123,18 @@ def decompile_cjs_module(node_bin: str, js_path: str) -> str:
             if m in all_names and m not in needed:
                 stack.append(m)
 
+    from Parser.shared_function_info import export_nested_functions
+
     needed_sfis = {k: sfis[k] for k in sfis if k in needed and sfis[k].visible}
-
-    # Collect ScopeInfo-recovered context variable names per function so recursive
-    # functions save/restore their context vars across calls while sibling closures
-    # can still read them in flat mode.
-    all_scope_vars = set()
-    scope_vars_by_fn = {}
-    for s in needed_sfis.values():
-        sv = set()
-        for names in (getattr(s, "scope_info_names", None) or {}).values():
-            iterable = names.values() if isinstance(names, dict) else names
-            for nm in iterable:
-                if isinstance(nm, str) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", nm):
-                    sv.add(nm)
-        if sv:
-            scope_vars_by_fn[s.name] = sorted(sv)
-            all_scope_vars.update(sv)
-
-    parts = [_RUNTIME_SHIM]
-    if all_scope_vars:
-        parts.append("var " + ", ".join(sorted(all_scope_vars)) + ";")
-    for name in list(sfis.keys())[::-1]:
-        if name not in needed_sfis:
-            continue
-        s = needed_sfis[name]
-        code = s.export(export_decompiled=True)
-        regs = sorted(set(re.findall(r"\b(?:ACCU|r\d+)\b", code)))
-        svars = scope_vars_by_fn.get(s.name, []) if s.name != entry_name else []
-        header_idx = code.find("{\n")
-        if header_idx != -1:
-            prefix = code[: header_idx + 2]
-            body = code[header_idx + 2 : code.rfind("}")]
-            decls = f"\tvar {', '.join(regs)};\n" if regs else ""
-            if svars:
-                saves = "".join(f"\tvar __saved_{v} = {v};\n" for v in svars)
-                restores = "".join(f"\t\t{v} = __saved_{v};\n" for v in svars)
-                code = f"{prefix}{decls}{saves}\ttry {{\n{body}\t}} finally {{\n{restores}\t}}\n}}\n"
-            elif decls:
-                code = f"{prefix}{decls}{body}}}\n"
-        parts.append(code)
+    runnable_src = export_nested_functions(needed_sfis, export_decompiled=True, runnable=True)
 
     pkg_dir = os.path.dirname(os.path.realpath(js_path))
-    parts.append(
-        f"const _modRequire = require('module').createRequire({json.dumps(os.path.realpath(js_path))});\n"
-        f"{entry_name}(exports, _modRequire, module, {json.dumps(os.path.realpath(js_path))}, {json.dumps(pkg_dir)});\n"
+    return (
+        runnable_src
+        + "\n\n"
+        + f"const _modRequire = require('module').createRequire({json.dumps(os.path.realpath(js_path))});\n"
+        + f"{entry_name}(exports, _modRequire, module, {json.dumps(os.path.realpath(js_path))}, {json.dumps(pkg_dir)});\n"
     )
-    return "\n".join(parts)
 
 
 def run_ini_suite(node_bin: str, nm_dir: str, show_failures: int = 5):

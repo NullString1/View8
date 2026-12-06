@@ -120,6 +120,7 @@ def decompile_dump(
     scope: bool = True,
     normalize: bool = False,
     nested: bool = False,
+    runnable: bool = False,
     verbosity: int = 0,
 ) -> str:
     """Decompile disassembled bytecode dump text into JavaScript code.
@@ -130,7 +131,9 @@ def decompile_dump(
         pool_overrides: Optional dict mapping function names or addresses to resolved pools.
         scope: Propagate outer context/scope slot values.
         normalize: Rebase function names to deterministic static addresses.
-        nested: Inline child closures inside their declaring/referencing parent functions.
+        nested: Inline child closures inside their declaring parent functions.
+        runnable: Emit standalone executable JS (implies nested hoisting, local `var`
+            declarations, per-call lexical `_scope_N` arrays, and minimal runtime shim).
         verbosity: Verbosity level (0-3).
     Returns:
         Decompiled JavaScript code string.
@@ -154,9 +157,9 @@ def decompile_dump(
     if scope:
         propagate_global_scope(all_func, verbosity)
 
-    if nested:
+    if nested or runnable:
         from Parser.shared_function_info import export_nested_functions
-        return export_nested_functions(all_func, export_decompiled=True)
+        return export_nested_functions(all_func, export_decompiled=True, runnable=runnable)
 
     chunks = []
     for fn in list(all_func)[::-1]:
@@ -237,6 +240,9 @@ def main():
     parser.add_argument('--jsc', help="Path to .jsc file for constant pool resolution.", default=None)
     parser.add_argument('--nested', action='store_true',
                         help="Export child functions nested inside their parent functions.")
+    parser.add_argument('--runnable', action='store_true',
+                        help="Emit standalone runnable JS (nested hoisting, local var declarations, "
+                             "per-call lexical contexts, and minimal runtime shim).")
     parser.add_argument('--detect-version', '--detect_version', '-V', dest='detect_version', action='store_true',
                         help="Detect V8, Node.js, and Electron version from input JSC file and exit.")
     args = parser.parse_args()
@@ -389,16 +395,18 @@ def main():
             print("Done.")
             return 
 
-    if args.nested:
+    if args.nested or args.runnable:
         from Parser.shared_function_info import export_nested_functions
         nested_out = export_nested_functions(
             all_func,
             export_v8code='v8_opcode' in args.export_format,
             export_translated='translated' in args.export_format,
             export_decompiled='decompiled' in args.export_format,
+            runnable=args.runnable,
         )
         if args.out:
-            print(f"Exporting nested output to file {args.out}")
+            label = "runnable" if args.runnable else "nested"
+            print(f"Exporting {label} output to file {args.out}")
             with open(args.out, 'w', encoding="utf-8") as f:
                 f.write(nested_out)
                 f.write("\n")

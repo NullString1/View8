@@ -333,27 +333,75 @@ FunctionsBlob = Union[Dict[str, "SharedFunctionInfo"], List["SharedFunctionInfo"
 
 # Helper function for serializing multiple functions
 
+RUNNABLE_RUNTIME_SHIM = (
+    "const Scope = new Proxy({}, { get(t, k) { return (t[k] ??= []); } });\n"
+    "const GetIterator = (x) => {\n"
+    "\tconst it = x[Symbol.iterator]();\n"
+    "\tif (it && typeof it.next === 'function') it.next = it.next.bind(it);\n"
+    "\tif (it && typeof it.return === 'function') it.return = it.return.bind(it);\n"
+    "\treturn it;\n"
+    "};\n"
+    "const ToName = (x) => (typeof x === 'symbol' ? x : String(x));\n"
+    "const CreateRestParameter = () => [];\n"
+)
+
+
 def export_nested_functions(
     all_functions: dict,
     export_v8code=False,
     export_translated=False,
     export_decompiled=True,
+    runnable=False,
 ) -> str:
-    """Export decompiled functions with child closures inlined inside their parents."""
-    visible_names = [fn for fn in list(all_functions)[::-1] if all_functions[fn].visible]
+    """Export decompiled functions with child closures hoisted to the top of
+    their declaring parent's body.
 
-    # Identify child functions referenced inside another visible function's body
+    When ``runnable=True``, prepends ``RUNNABLE_RUNTIME_SHIM`` and declares
+    per-function local registers (``var ACCU, r0, ...;``), ScopeInfo-recovered
+    locals, and per-call lexical context arrays (``const _scope_N = [];``) so
+    recursive and returned closures execute with true lexical scoping.
+    """
+    visible_names = [fn for fn in list(all_functions)[::-1] if all_functions[fn].visible]
+    visible_set = set(visible_names)
+
+    def _creates_cycle(child: str, parent: str, parent_map: dict) -> bool:
+        cur = parent
+        while cur is not None:
+            if cur == child:
+                return True
+            cur = parent_map.get(cur)
+        return False
+
+    # 1. Assign parent -> child strictly from V8's constant pool (`CreateClosure`),
+    #    which records the true lexical declarer (unlike body text calls).
     parent_of = {}
+    children_of = {fn: [] for fn in visible_names}
     for parent_name in visible_names:
         parent_sfi = all_functions[parent_name]
-        if not parent_sfi.code:
+        pool = getattr(parent_sfi, "const_pool", None) or []
+        for entry in pool:
+            if (
+                isinstance(entry, str)
+                and entry in visible_set
+                and entry != parent_name
+                and entry not in parent_of
+                and not _creates_cycle(entry, parent_name, parent_of)
+            ):
+                parent_of[entry] = parent_name
+                children_of[parent_name].append(entry)
+
+    # 2. Fallback: explicit declarer metadata if not already linked via const_pool
+    for fn_name in visible_names:
+        if fn_name in parent_of:
             continue
-        for line in parent_sfi.code:
-            if not (line.visible and line.decompiled):
-                continue
-            for cand in visible_names:
-                if cand != parent_name and cand not in parent_of and cand in line.decompiled:
-                    parent_of[cand] = parent_name
+        declarer = getattr(all_functions[fn_name], "declarer", None)
+        if (
+            declarer in visible_set
+            and declarer != fn_name
+            and not _creates_cycle(fn_name, declarer, parent_of)
+        ):
+            parent_of[fn_name] = declarer
+            children_of[declarer].append(fn_name)
 
     emitted = set()
 
@@ -367,18 +415,71 @@ def export_nested_functions(
             export_translated=export_translated,
             export_decompiled=export_decompiled,
         )
+        raw_lines = raw.splitlines()
+        if not raw_lines:
+            return ""
+
+        # Render all direct children first (hoisted to top of parent's `{ ... }`)
+        child_blocks = []
+        for child_name in children_of.get(fn_name, []):
+            if child_name not in emitted:
+                cb = _render(child_name, indent_prefix + "\t")
+                if cb:
+                    child_blocks.append(cb)
+
+        # Build local declarations when runnable=True
+        local_header_lines = []
+        created_ctxs = []
+        if runnable:
+            own_regs = sorted(set(re.findall(r"\b(?:ACCU|r\d+)\b", raw)))
+            scope_vars = set()
+            for names in (getattr(sfi, "scope_info_names", None) or {}).values():
+                iterable = names.values() if isinstance(names, dict) else names
+                for nm in iterable:
+                    if isinstance(nm, str) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", nm):
+                        scope_vars.add(nm)
+            # Exclude parameter names `a0..aK`
+            param_names = {f"a{i}" for i in range(max(0, (sfi.argument_count or 1) - 1))}
+            all_locals = sorted((set(own_regs) | scope_vars) - param_names)
+            if all_locals:
+                local_header_lines.append(f"{indent_prefix}\tvar {', '.join(all_locals)};")
+            created_ctxs = list(getattr(sfi, "created_contexts", None) or [])
+
+        # Assemble parent lines with locals + hoisted children right after opening `{`
         out_lines = []
-        for raw_line in raw.splitlines():
-            for child_name, p_name in parent_of.items():
-                if p_name == fn_name and child_name not in emitted and child_name in raw_line:
-                    leading_tabs = raw_line[:len(raw_line) - len(raw_line.lstrip("\t"))]
-                    child_block = _render(child_name, indent_prefix + leading_tabs)
-                    if child_block:
-                        out_lines.append(child_block)
+        inserted = False
+        for idx_l, raw_line in enumerate(raw_lines):
             out_lines.append(f"{indent_prefix}{raw_line}" if raw_line else "")
-        return "\n".join(out_lines)
+            if not inserted and raw_line.strip() == "{":
+                inserted = True
+                for lh in local_header_lines:
+                    out_lines.append(lh)
+                # Placeholder markers for per-call lexical `_scope_N` allocations
+                ctx_marker_idx = len(out_lines)
+                for cb in child_blocks:
+                    out_lines.append(cb)
+
+        block_text = "\n".join(out_lines)
+        if runnable and created_ctxs and inserted:
+            # Allocate a fresh per-call lexical array for any Scope[N] created by
+            # this function and referenced in this function or its nested closures.
+            ctx_decls = []
+            for ctx_id in created_ctxs:
+                token = f"Scope[{ctx_id}]"
+                if token in block_text:
+                    local_name = f"_scope_{ctx_id}"
+                    block_text = block_text.replace(token, local_name)
+                    ctx_decls.append(f"{indent_prefix}\tconst {local_name} = [];")
+            if ctx_decls:
+                lines_split = block_text.splitlines()
+                lines_split[ctx_marker_idx:ctx_marker_idx] = ctx_decls
+                block_text = "\n".join(lines_split)
+
+        return block_text
 
     chunks = []
+    if runnable:
+        chunks.append(RUNNABLE_RUNTIME_SHIM.rstrip("\n"))
     roots = [fn for fn in visible_names if fn not in parent_of]
     for fn in roots + visible_names:
         if fn not in emitted:
