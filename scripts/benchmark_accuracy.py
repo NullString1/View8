@@ -98,12 +98,16 @@ process.stdout.write(JSON.stringify(results));
 
 
 def _inject_local_regs(code: str) -> str:
-    """Insert ``let ACCU, r0, r1, ...;`` at the start of each function body."""
-    regs = sorted(set(re.findall(r"\b(?:ACCU|r\d+)\b", code)))
-    if not regs:
+    """Insert ``let ACCU, r0, r1, ...;`` for any undeclared registers at function start."""
+    regs = set(re.findall(r"\b(?:ACCU|r\d+)\b", code))
+    declared = set(re.findall(r"\b(?:const|let|var)\s+(r\d+)\b", code))
+    for m in re.finditer(r"\b(?:const|let|var)\s*\[([^\]]+)\]", code):
+        declared.update(re.findall(r"\br\d+\b", m.group(1)))
+    remaining = sorted(regs - declared)
+    if not remaining:
         return code
-    decl = f"\tlet {', '.join(regs)};\n"
-    return re.sub(r"(function\s+\w+\([^)]*\)\s*\{\n)", r"\1" + decl, code, count=1)
+    decl = f"\tlet {', '.join(remaining)};\n"
+    return re.sub(r"(function\*?\s+\w+\([^)]*\)\s*\{\n)", r"\1" + decl, code, count=1)
 
 
 def _extract_single_function(full_decompiled: str, tag: str) -> tuple:

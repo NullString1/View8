@@ -95,6 +95,7 @@ class SharedFunctionInfo:
         self.metadata = None
         self.rest_param = None
         self.default_params = {}
+        self.declared_regs = set()
 
     def is_fully_parsed(self):
         return all(
@@ -490,11 +491,13 @@ def export_nested_functions(
                 for nm in iterable:
                     if isinstance(nm, str) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", nm):
                         scope_vars.add(f"_{nm}" if nm in _JS_RESERVED_WORDS else nm)
-            # Exclude parameter names `a0..aK` and any lifted `...rest` parameter
+            # Exclude parameter names `a0..aK`, lifted `...rest`, and regs already
+            # declared inline with `const`/`let` in this function's body.
             param_names = {f"a{i}" for i in range(max(0, (sfi.argument_count or 1) - 1))}
             if getattr(sfi, "rest_param", None):
                 param_names.add(sfi.rest_param)
-            all_locals = sorted((set(own_regs) | scope_vars) - param_names)
+            declared_regs = set(getattr(sfi, "declared_regs", None) or ())
+            all_locals = sorted((set(own_regs) | scope_vars) - param_names - declared_regs)
             if all_locals:
                 local_header_lines.append(f"{indent_prefix}\tvar {', '.join(all_locals)};")
             created_ctxs = list(getattr(sfi, "created_contexts", None) or [])

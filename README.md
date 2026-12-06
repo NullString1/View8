@@ -39,17 +39,17 @@ async function summarize(items, opts = {}) {
 
 ### Enhanced View8 Output (15 lines — valid, runnable JS)
 ```javascript
-async function func_summarize_0x1f1f7f178299(a0, a1 = {})
+async function func_summarize_0x3bcb407f8299(a0, a1 = {})
 {
-	r4 = a1?.prefix ?? "item"
-	r5 = []
-	for (r7 of a0)
+	const r4 = a1?.prefix ?? "item"
+	const r5 = []
+	for (const r7 of a0)
 	{
 		if (!r7)
 		{
 			continue
 		}
-		r8 = await Promise.resolve(r7.name)
+		const r8 = await Promise.resolve(r7.name)
 		r5.push(`${r4}:${r8}`)
 	}
 	return (r5.length > 0) ? r5.join(", ") : "empty"
@@ -58,10 +58,10 @@ async function func_summarize_0x1f1f7f178299(a0, a1 = {})
 
 > **What changed in this single function:**
 > - **110 lines → 15 lines (-86%)** and goes from unparseable pseudocode (`SyntaxError`) to directly executable JS, statement-for-statement identical to the original source.
-> - Recovers real function name (`func_summarize_...`), `async function` header, and default parameter `a1 = {}`.
-> - Reconstructs optional chaining + nullish coalescing (`r4 = a1?.prefix ?? "item"`).
-> - Strips V8's `_AsyncFunctionEnter` outer `try`/`catch` wrapper and `_GeneratorGetResumeMode` guards into `r8 = await Promise.resolve(r7.name)`.
-> - Collapses 45 lines of `GetIterator` + `while (true)` + broken `try { ... catch {} }` epilogue into `for (r7 of a0)`.
+> - Recovers real function name (`func_summarize_...`), `async function` header, default parameter `a1 = {}`, and block-scoped `const`/`let` declarations (`const r4`, `const r5`, `for (const r7 of a0)`, `const r8`).
+> - Reconstructs optional chaining + nullish coalescing (`const r4 = a1?.prefix ?? "item"`).
+> - Strips V8's `_AsyncFunctionEnter` outer `try`/`catch` wrapper and `_GeneratorGetResumeMode` guards into `const r8 = await Promise.resolve(r7.name)`.
+> - Collapses 45 lines of `GetIterator` + `while (true)` + broken `try { ... catch {} }` epilogue into `for (const r7 of a0)`.
 > - Reconstructs the ES6 template literal `r5.push(\`${r4}:${r8}\`)` and ternary `return (r5.length > 0) ? r5.join(", ") : "empty"`.
 > - Fixes operator precedence (`!r18 === 0`, `!ACCU == undefined`) and dot property notation (`r7.name`, `r5.push`, `r5.join`).
 
@@ -218,7 +218,8 @@ function func_unknown(a0, a1)
   - Parent-first topological decompilation and anonymous closure address resolution.
 
 ### 4. Idiomatic JavaScript Reconstruction (`Simplify/idiomatic.py`)
-- Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns), `for (k in obj)` loops, C-style `for (r = 0; r < len; r++)` loops, `while (cond)` and `do { ... } while (cond)` loops, `else if` chains, and array destructuring (`;[a, b = ""] = iter`).
+- Synthesizes block-scoped `const` / `let` declarations (`const r4 = ...`, `let r0 = 0`, `for (let r1 = 0; ...)`, `for (const r7 of a0)`, `const [a, b] = ...`) via def-use & block-scope analysis, omitting already-declared registers from `--runnable` `var` headers.
+- Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns), `for (const k in obj)` loops, C-style `for (let r = 0; r < len; r++)` loops, `while (cond)` and `do { ... } while (cond)` loops, `else if` chains, and array destructuring (`const [a, b = ""] = iter`).
 - Reconstructs `async`/`await` (stripping V8's `_AsyncFunctionEnter` outer `try`/`catch` wrapper and per-`await` resume-mode guards), `function*` / `yield` (collapsing `_CreateJSGeneratorObject` / `_CreateIterResultObject` resume switches), ES6 `class` expressions from `DefineClass(ClassBoilerplate, ...)`, ES6 template literals (`` `...${x}...` ``), and `...rest` / default parameters in function signatures.
 - Reconstructs optional chaining (`x?.prop`), nullish coalescing (`a ?? b`), ternary expressions (`cond ? a : b`), chained short-circuit value assignments (`a || b || c`, `a && b`), compound assignments (`r++`, `r--`, `r += x`), fluent call chains (`r3.push(a0.slice(r1))`), and inline object/array literal hydration.
 - Formats chained property accesses with dot notation (`process.argv[2]`, `a0.hunks[r2].oldLines`, `Object.prototype.hasOwnProperty.call`), simplifies negated equalities (`!(a === b)` → `a !== b`), strips redundant outer parentheses and dead `Scope[N]` saves, inlines multi-arg staging registers and read-only parameter aliases, eliminates dead `ACCU` / dead stores, and strips implicit void `return undefined`.
@@ -238,9 +239,9 @@ function func_unknown(a0, a1)
 - **Python 3.8+** (Standard Library only; zero `pip` dependencies).
 - A compatible **`d8` binary** (or V8 disassembler) only when decompiling raw `.jsc` files directly — not required for `--input_format disassembled`, `node --print-bytecode` dumps, or `decompile_dump()`.
 
-### Updating the Offline V8 Lookup Database
+### Updating the Offline JSON Lookup Tables
 
-To add Read-Only Heap strings for another official Node.js or `d8` build (without ever loading or executing untrusted `.jsc` files):
+To generate a new per-checksum JSON table in `Parser/tables/` for another official Node.js or `d8` build (without ever loading or executing untrusted `.jsc` files):
 
 ```bash
 python3 scripts/update_v8_db.py --from-node /path/to/node

@@ -2544,6 +2544,192 @@ def _inline_single_use_call_chains(code):
             visible[i].visible = False
 
 
+def _is_reg_written_in_line(reg, text):
+    """Return True if `reg` is assigned or mutated on `text`."""
+    if re.search(
+        rf"(?:^|\W)(?:{re.escape(reg)}\s*(?:(?:>>>|>>|<<|[+\-*/%&|^])?=(?!=)|\+\+|--)|(?:\+\+|--)\s*{re.escape(reg)}\b)",
+        text,
+    ):
+        return True
+    if re.search(rf";?\[[^\]]*\b{re.escape(reg)}\b[^\]]*\]\s*=", text):
+        return True
+    if re.search(rf"\bfor\s*\(\s*(?:(?:const|let|var)\s+)?{re.escape(reg)}\s+(?:in|of)\b", text):
+        return True
+    return False
+
+
+def _synthesize_declarations(code, sfi=None):
+    """Add idiomatic `const` / `let` declarations to block-local registers `r0..rN`.
+
+    Soundness invariants:
+    - Only declares `rK` at its FIRST occurrence in the entire function.
+    - Every occurrence of `rK` in the function must lie inside `def_block` (or a child
+      block of `def_block`), so `const`/`let` can never cause a `ReferenceError` outside.
+    - Uses `const` iff `rK` is never written/mutated after its declaration; otherwise `let`.
+    - Handles `for (let rI = ...; ...; ...)`, `for (const/let rX of/in ...)`,
+      `const/let rK = ...`, and `const/let [rA, rB] = ...` (dropping the `;` ASI guard).
+    - Records declared registers on `sfi.declared_regs` so `--runnable` mode omits them
+      from its top-of-function `var ...;` header.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    n = len(visible)
+    if n < 3 or visible[0].decompiled.strip() != "{":
+        return
+
+    # 1. Compute block path for every visible line, and track which blocks are `switch` bodies
+    block_paths = [None] * n
+    switch_blocks = set()
+    stack = [0]
+    next_id = 1
+    for i, line in enumerate(visible):
+        s = line.decompiled.strip()
+        if s == "{":
+            if i == 0:
+                block_paths[i] = tuple(stack)
+            else:
+                prev_s = visible[i - 1].decompiled.strip()
+                bid = next_id
+                next_id += 1
+                stack.append(bid)
+                if prev_s.startswith("switch ") or prev_s.startswith("switch("):
+                    switch_blocks.add(bid)
+                block_paths[i] = tuple(stack)
+        elif s == "}" or s.startswith("} while"):
+            if len(stack) > 1:
+                stack.pop()
+            # `} while (cond)` evaluates `cond` in the enclosing parent scope
+            block_paths[i] = tuple(stack)
+        else:
+            block_paths[i] = tuple(stack)
+
+    # 2. Index every occurrence of every `r\d+` register across the function
+    reg_uses = {}
+    reg_re = re.compile(r"\b(r\d+)\b")
+    for i, line in enumerate(visible):
+        for m in reg_re.finditer(line.decompiled):
+            reg = m.group(1)
+            reg_uses.setdefault(reg, []).append(i)
+
+    rest_param = getattr(sfi, "rest_param", None) if sfi is not None else None
+    declared = set()
+
+    for i, line in enumerate(visible):
+        text = line.decompiled
+        if "\n" in text:
+            continue
+        s = text.strip()
+        indent = re.match(r"^(\s*)", text).group(1)
+        cur_path = block_paths[i]
+
+        # Skip lines directly inside a `switch` body (all cases share one block scope)
+        if cur_path and cur_path[-1] in switch_blocks:
+            continue
+
+        # Case A: `for (rI = init; cond; upd)` -> `for (let rI = init; cond; upd)`
+        m_for = re.match(r"^for\s*\((r\d+)\s*=\s*([^;]+);([^;]+);([^)]+)\)$", s)
+        if m_for and i + 1 < n and visible[i + 1].decompiled.strip() == "{":
+            reg, init_expr, cond_expr, upd_expr = m_for.groups()
+            if reg in declared or reg == rest_param:
+                continue
+            close_idx = _find_matching_brace(visible, i + 1)
+            if close_idx is None:
+                continue
+            uses = reg_uses.get(reg, [])
+            if (
+                uses
+                and uses[0] == i
+                and all(i <= u <= close_idx for u in uses)
+                and not re.search(rf"\b{re.escape(reg)}\b", init_expr)
+            ):
+                line.decompiled = f"{indent}for (let {reg} = {init_expr};{cond_expr};{upd_expr})"
+                declared.add(reg)
+            continue
+
+        # Case B: `for (rX of iter)` / `for (rX in obj)` -> `for (const/let rX of/in ...)`
+        m_for_io = re.match(r"^for\s*\((r\d+)\s+(of|in)\s+(.+)\)$", s)
+        if m_for_io and i + 1 < n and visible[i + 1].decompiled.strip() == "{":
+            reg, kw, target_expr = m_for_io.groups()
+            if reg in declared or reg == rest_param:
+                continue
+            close_idx = _find_matching_brace(visible, i + 1)
+            if close_idx is None:
+                continue
+            uses = reg_uses.get(reg, [])
+            if (
+                uses
+                and uses[0] == i
+                and all(i <= u <= close_idx for u in uses)
+                and not re.search(rf"\b{re.escape(reg)}\b", target_expr)
+            ):
+                mutated = any(_is_reg_written_in_line(reg, visible[u].decompiled) for u in uses if u > i)
+                decl_kw = "let" if mutated else "const"
+                line.decompiled = f"{indent}for ({decl_kw} {reg} {kw} {target_expr})"
+                declared.add(reg)
+            continue
+
+        # Case C: Destructuring `;[rA, rB = def, ...] = rhs` -> `const/let [rA, rB = def, ...] = rhs`
+        m_destr = re.match(r"^;?\[([^\]]+)\]\s*=\s*(.+)$", s)
+        if m_destr:
+            targets_str, rhs = m_destr.groups()
+            parts = [p.strip() for p in targets_str.split(",")]
+            regs_in_destr = []
+            all_ok = True
+            for p in parts:
+                m_t = re.match(r"^(r\d+)(?:\s*=\s*.+)?$", p)
+                if not m_t:
+                    all_ok = False
+                    break
+                r_t = m_t.group(1)
+                if r_t in declared or r_t == rest_param or r_t in regs_in_destr:
+                    all_ok = False
+                    break
+                uses = reg_uses.get(r_t, [])
+                if (
+                    not uses
+                    or uses[0] != i
+                    or re.search(rf"\b{re.escape(r_t)}\b", rhs)
+                    or not all(block_paths[u][:len(cur_path)] == cur_path for u in uses)
+                ):
+                    all_ok = False
+                    break
+                regs_in_destr.append(r_t)
+            if all_ok and regs_in_destr:
+                any_mutated = any(
+                    _is_reg_written_in_line(r_t, visible[u].decompiled)
+                    for r_t in regs_in_destr
+                    for u in reg_uses[r_t]
+                    if u > i
+                )
+                decl_kw = "let" if any_mutated else "const"
+                line.decompiled = f"{indent}{decl_kw} [{targets_str}] = {rhs}"
+                declared.update(regs_in_destr)
+            continue
+
+        # Case D: Simple assignment `rK = rhs` -> `const/let rK = rhs`
+        m_as = re.match(r"^(r\d+)\s*=\s*(.+)$", s)
+        if m_as:
+            reg, rhs = m_as.groups()
+            if reg in declared or reg == rest_param:
+                continue
+            # Never declare chained assignments (`r1 = r2 = ...` or `r1 = class ...`)
+            if re.match(r"^(?:ACCU|r\d+|func_)\s*=", rhs):
+                continue
+            uses = reg_uses.get(reg, [])
+            if (
+                uses
+                and uses[0] == i
+                and not re.search(rf"\b{re.escape(reg)}\b", rhs)
+                and all(block_paths[u][:len(cur_path)] == cur_path for u in uses)
+            ):
+                mutated = any(_is_reg_written_in_line(reg, visible[u].decompiled) for u in uses if u > i)
+                decl_kw = "let" if mutated else "const"
+                line.decompiled = f"{indent}{decl_kw} {reg} = {rhs}"
+                declared.add(reg)
+
+    if sfi is not None:
+        sfi.declared_regs = declared
+
+
 def apply_idiomatic_passes(code, sfi=None):
     """Run all semantics-preserving readability passes on a function's CodeLine list."""
     if not code:
@@ -2578,3 +2764,4 @@ def apply_idiomatic_passes(code, sfi=None):
     _lift_rest_and_default_params(code, sfi)
     _strip_redundant_outer_parens(code)
     _strip_trailing_return_undefined(code)
+    _synthesize_declarations(code, sfi)

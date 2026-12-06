@@ -601,8 +601,8 @@ Bytecode (size = 15)
         )
         out = decompile_dump(proc.stdout)
         # Verify idiomatic for-loop, for..of, and ES6 class reconstruction
-        self.assertRegex(out, r"for \(r\d+ = 0; r\d+ < a0\.length; r\d+\+\+\)")
-        self.assertRegex(out, r"for \(r\d+ of a0\)")
+        self.assertRegex(out, r"for \(let r\d+ = 0; r\d+ < a0\.length; r\d+\+\+\)")
+        self.assertRegex(out, r"for \(const r\d+ of a0\)")
         self.assertIn("class Counter", out)
         self.assertIn("inc(...args)", out)
         chk = subprocess.run(
