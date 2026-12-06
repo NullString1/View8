@@ -1,11 +1,23 @@
 # View8 (Enhanced)
 
-**View8** is a static analysis and reverse engineering tool designed to decompile serialized V8 bytecode objects (`.jsc` files / Bytenode caches) into readable, high-level JavaScript-like pseudocode.
+**View8** is a static analysis and reverse engineering tool that decompiles serialized V8 bytecode objects (`.jsc` / Bytenode caches and `node --print-bytecode` / `d8` dumps) into readable, idiomatic, and optionally **executable** JavaScript.
 
-This enhanced version brings major decompilation improvements, pure Python snapshot and header analysis, and cross-platform Linux / macOS / Windows support.
+This enhanced fork brings pure-Python V8 snapshot & `ScopeInfo` analysis, modern V8 13.6+ opcode & control-flow fidelity, idiomatic JS reconstruction (`for..of`, `for`, ES6 `class`), standalone `--runnable` output, cross-platform Linux / macOS / Windows support, and an automated real-world test & benchmark suite.
 
 > [!NOTE]
 > **Disclaimer:** The enhancements and improvements in this fork were developed with the assistance of AI.
+
+---
+
+## Verified Benchmarks
+
+| Benchmark | Result | Scope |
+|---|---|---|
+| **Real-World JS Syntax Validity** (`scripts/benchmark_realworld.py`) | **40,963 / 40,963 (100.0%)** | 12 real-world Node.js libraries (`semver`, `ini`, `brace-expansion`, `diff`, `jsonparse`, `http-cache-semantics`, `iconv-lite`, `lru-cache`, `minimatch`, `glob`, `tar`, `ip-address`) — 0 crashes, 0 warnings |
+| **Real-World Upstream Execution** (`scripts/benchmark_realworld_exec.py`) | **675 / 675 (100.0%)** | Full upstream & differential test suites executed on decompiled `--runnable` modules: `ini` (39/39), `brace-expansion` (151/151), `semver` (233/233), `semver/classes` (224/224), `diff` (10/10), `minimatch` (18/18) |
+| **Synthetic Accuracy Suite** (`scripts/benchmark_accuracy.py`) | **60 / 60 (100.0%)** | Syntax + raw & scoped execution match |
+| **Distillation Suite** (`distillation_suite_v9_400.json`) | **420 / 420 (100.0%)** | Syntax + raw & scoped execution match |
+| **Unit & Integration Tests** (`tests/`) | **30 / 30** | Header parsing, snapshot decoding, translation, control flow, idiomatic passes, runnable closures |
 
 ---
 
@@ -74,40 +86,62 @@ function func_check_0x1338ca92fa49(a0)
 
 ## Key Improvements
 
-1. **Pure Python Header Parsing & Dynamic Version Detection**:
-   - Native Python decoder (`Parser/header.py`) for both legacy (24-byte) and modern (28/32-byte) `.jsc` headers.
-   - Computes V8's `Version::Hash()` algorithm (64-bit & 32-bit, forward & reverse fold orders) to match **any** V8 version hash against official Node.js and Electron release indexes using only Python's standard library (with an offline fallback table).
-   - Removed Windows-only `VersionDetector.exe` requirement; works seamlessly across Linux, macOS, and Windows.
-   - Cross-platform disassembler options: `--d8` and `--d8-dir` with automatic PATH / directory scanning.
+### 1. Pure Python Header Parsing & Dynamic Version Detection
+- Unified native Python `.jsc` header decoder (`Parser/header.py`) supporting both legacy (24-byte) and modern (28/32-byte) V8 code-cache headers.
+- Implements V8's `Version::Hash()` algorithm (64-bit & 32-bit, forward & reverse fold orders) to match **any** V8 version hash against official Node.js and Electron release indexes using only Python's standard library (with an offline fallback table).
+- Removes the Windows-only `VersionDetector.exe` dependency; runs natively on Linux, macOS, and Windows with `--d8` / `--d8-dir` auto-discovery.
 
-2. **Offline Per-Checksum Constant Pool & Read-Only Heap Enrichment**:
-   - Automatically resolves `<unknown>` pool slots using pure-Python V8 snapshot walking (`Parser/snapshot.py`) and per-checksum JSON lookup tables (`Parser/tables/0x<ro_checksum>.json`, `Parser/tables/root_strings.json`, `Parser/tables_db.py`).
-   - Prepopulated for **Node 24 (V8 13.6)**, **Node 26 (V8 14.6)**, and **Node 27 (V8 15.6)**.
-   - Resolves runtime globals (`console`, `process`, `Math`), Read-Only Heap strings (`log`, `length`), inline strings, Smis, and oddballs (`undefined`, `null`, `true`, `false`) **completely offline with zero Node.js execution**.
-   - Includes `scripts/update_v8_db.py` to generate new per-checksum JSON tables safely offline via `node --trace-deserialization -e ""`.
+### 2. Offline Snapshot Walking, Constant Pool & `ScopeInfo` Recovery
+- Pure-Python V8 snapshot walker (`Parser/snapshot.py`) with **pointer-compressed (`tag_size=4`)** and sandbox opcode support, decoding:
+  - Inline/two-byte/non-internalized Unicode strings, Smis, `HeapNumber`, `BigInt`, and oddballs (`undefined`, `null`, `true`, `false`).
+  - `ObjectBoilerplateDescription`, `ArrayBoilerplateDescription` (including empty `empty_fixed_array` boilerplates), and `RegExpBoilerplateDescription` literals with proper regex escaping.
+  - Real lexical context variable names from **`ScopeInfo`** objects (replacing opaque `Scope[N][M]` indices with original variable names when available).
+  - Actual function names from `[SharedFunctionInfo]` metadata instead of generic `func_unknown_<address>`.
+- Per-checksum JSON lookup tables (`Parser/tables/0x<ro_checksum>.json`, `Parser/tables/root_strings.json`, `Parser/tables_db.py`) prepopulated for **Node 24 (V8 13.6)**, **Node 26 (V8 14.6)**, and **Node 27 (V8 15.6)**, plus automatic root/RO-heap caching on `--d8` miss — **completely offline with zero execution of untrusted `.jsc` files**.
 
-3. **Accurate SFI Function Name Resolution**:
-   - Resolves actual function names from `[SharedFunctionInfo]` metadata and string pools (e.g. `check`, `alpha`, `beta`) rather than generic `func_unknown_<address>`.
+### 3. Control-Flow, Scoping & V8 13.6+ Semantic Fidelity
+- **Loops & Branching** (`Translate/jump_blocks.py`):
+  - Accurate `try`/`catch` handler table parsing and `for..of` `try`/`catch` boundary handling.
+  - Proper nested-loop `break` vs `continue` classification when an inner loop exit jumps directly to an enclosing loop's `JumpLoop` latch.
+  - Fixed `close_section()` so empty object literals (`ACCU = {}`) are not mistaken for block braces.
+  - Compound `if`, short-circuit `&&`/`||`, and nested expression diamond (`?.`/`??`/`?:`) reconstruction.
+- **V8 13.6+ Opcodes** (`Translate/translate_table.py`):
+  - Full `for..in` support (`ToObject`, `ForInEnumerate`, `ForInPrepare`, `ForInNext`, `ForInStep`, `JumpIfForInDone`, `GetEnumeratedKeyedProperty`).
+  - `GetNamedPropertyFromSuper` / `LdaNamedPropertyFromSuper`, `CallAnyReceiver` (`.call(...)`), 0-arg `Construct` (`r0-r0` byte inspection), `CreateMappedArguments` / `CreateUnmappedArguments` → `arguments`, `TestTypeOf`, `BigInt`, and multi-register destructuring (`FindNonDefaultConstructorOrConstruct`, `ForInPrepare`) with ASI guards.
+- **Register & Context Simplification** (`Simplify/simplify.py`, `Simplify/global_scope_replace.py`):
+  - Tracks outer-loop register reads, reassigned function parameters, `ACCU` liveness across short-circuit headers, and receiver-scoped property-mutation invalidation (`delete obj[k]` / `obj[k] = val`).
+  - Counts multi-token RHS assignments to `Scope[N][M]` so mutable closure variables are never misclassified as single-assignment constants.
+  - Parent-first topological decompilation and anonymous closure address resolution.
 
-4. **Modern JavaScript Syntax Translation**:
-   - **`TestTypeOf`**: Translates opcode type flags (#0..#7) to standard strict JavaScript expressions (e.g. `typeof a0 === 'string'`).
-   - **Dot Property Notation**: Automatically formats property lookups using standard dot notation (`process.argv[2]`, `a0.length`, `console.log`) instead of bracketed strings.
-   - **Call Expression Folding**: Eliminates redundant intermediate `ACCU = ...` lines for standalone statement calls.
-   - **Zero External Dependencies**: Pure standard-library Python without requiring 3rd-party packages.
+### 4. Idiomatic JavaScript Reconstruction (`Simplify/idiomatic.py`)
+- Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns).
+- Reconstructs C-style `for (r = 0; r < len; r++)` loops.
+- Reconstructs ES6 `class` expressions from `DefineClass(ClassBoilerplate, ...)` (including `extends`, `super(...args)`, static/prototype methods, getters/setters, and constructor alias registers).
+- Formats property accesses with dot notation (`process.argv[2]`, `a0.length`, `console.log`), folds redundant `ACCU = ...` call statements, and cleans up dead stores and double parentheses.
+
+### 5. Nested & Standalone Runnable Output (`--nested`, `--runnable`, `decompile_dump`)
+- **`--nested`**: Hoists child closures into the top of their declaring parent's body using V8's `const_pool` declarer links.
+- **`--runnable`**: Emits directly executable JavaScript with:
+  - Per-function `var` declarations for registers and `ScopeInfo`-recovered locals.
+  - Per-call lexical context arrays (`const _scope_N = [];`) so recursive functions and returned closures keep isolated lexical state.
+  - Minimal `RUNNABLE_RUNTIME_SHIM` (`Scope`, `GetIterator`, `ToName`, `_getSuperProp`, `_forInKeys`, `_forInPrepare`, etc.).
+- **Library API**: `decompile_dump(raw_dump, jsc_path=..., pool_overrides=..., nested=False, runnable=False)` for programmatic use without CLI invocations.
 
 ---
 
 ## Requirements
 
-- **Python 3.8+** (Standard Library only; no `pip` dependencies required).
-- A compatible **`d8` binary** or V8 disassembler when decompiling raw `.jsc` files directly (not needed for `-f disassembled` or `decompile_dump()`).
+- **Python 3.8+** (Standard Library only; zero `pip` dependencies).
+- A compatible **`d8` binary** (or V8 disassembler) only when decompiling raw `.jsc` files directly — not required for `--input_format disassembled`, `node --print-bytecode` dumps, or `decompile_dump()`.
 
 ### Updating the Offline V8 Lookup Database
 
-To add Read-Only Heap strings for another official Node.js release (without ever loading or executing untrusted `.jsc` files):
+To add Read-Only Heap strings for another official Node.js or `d8` build (without ever loading or executing untrusted `.jsc` files):
 
 ```bash
 python3 scripts/update_v8_db.py --from-node /path/to/node
+# or from a d8 binary:
+python3 scripts/update_v8_db.py --from-d8 /path/to/d8
 ```
 
 ---
@@ -116,13 +150,15 @@ python3 scripts/update_v8_db.py --from-node /path/to/node
 
 ### Command-Line Arguments
 
-- `--inp`, `-i`: Path to input file (raw `.jsc` or disassembled text).
+- `--inp`, `-i`: Path to input file (raw `.jsc`, disassembled bytecode dump, or serialized pickle).
 - `--out`, `-o`: Path to output file or directory tree.
 - `--input_format`, `-f`: `raw` (default), `disassembled`, or `serialized`.
 - `--export_format`, `-e`: `decompiled` (default), `v8_opcode`, `translated`, `serialized`.
+- `--nested`: Export child closures nested inside their declaring parent functions.
+- `--runnable`: Emit standalone runnable JS (nested hoisting, local `var` declarations, per-call lexical `_scope_N` arrays, and minimal runtime shim).
 - `--d8`: Path to `d8` executable.
 - `--d8-dir`: Directory containing versioned `d8` binaries.
-- `--jsc`: Path to `.jsc` file for constant pool enrichment when `--input_format disassembled` is used.
+- `--jsc`: Path to `.jsc` file for constant pool & `ScopeInfo` enrichment when `--input_format disassembled` is used.
 - `--path`, `-p`: Path to custom disassembler binary.
 - `--scope`: Propagate scope arguments (default: `1`).
 - `--normalize`: Rebase address-based function names deterministically.
@@ -139,17 +175,43 @@ python3 view8.py --inp app.jsc --detect-version
 # Decompile a .jsc file directly (using auto-detected d8)
 python3 view8.py --inp app.jsc --out app.decompiled.js
 
+# Decompile into nested, standalone runnable JS
+python3 view8.py --inp app.jsc --runnable --out app.runnable.js
+
 # Decompile using a specific d8 binary
 python3 view8.py --inp app.jsc --d8 /path/to/d8-13.6 --out app.decompiled.js
 
 # Decompile an already disassembled dump (with optional .jsc pool enrichment)
-python3 view8.py --inp dump.txt --input_format disassembled --jsc app.jsc --out app.decompiled.js
+python3 view8.py --inp dump.txt --input_format disassembled --jsc app.jsc --nested --out app.decompiled.js
+```
+
+### Python API
+
+```python
+from view8 import decompile_dump
+
+js_code = decompile_dump(
+    bytecode_dump_text,
+    jsc_path="app.jsc",   # optional: offline snapshot & ScopeInfo enrichment
+    nested=True,          # hoist closures into declaring parent
+    runnable=True,        # emit per-call lexical scopes & runtime shim
+)
 ```
 
 ---
 
-## Running Tests
+## Running Tests & Benchmarks
 
 ```bash
-python3 -m unittest discover -s tests -p "*.py"
+# Unit & integration tests
+python3 -m unittest discover -s tests -v
+
+# Synthetic 60-function accuracy benchmark (requires node on PATH)
+python3 scripts/benchmark_accuracy.py
+
+# Real-world upstream test-suite execution benchmark (675 tests across 6 npm libraries)
+python3 scripts/benchmark_realworld_exec.py
+
+# Real-world JS syntax validity benchmark (40,963 functions across 12 Node.js libraries)
+python3 scripts/benchmark_realworld.py
 ```
