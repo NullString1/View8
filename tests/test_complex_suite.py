@@ -326,7 +326,7 @@ COMPLEX_CASES = [
             }
         }""",
         "v8case_nested_branches(1, 1, 1); v8case_nested_branches(-1, -1, 0);",
-        ["if (", "else", "return"],
+        ["if (", "?", "return"],
     ),
     (
         "v8case_recursive_fib",

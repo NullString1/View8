@@ -493,6 +493,618 @@ def _reconstruct_for_in_loops(code):
         i = close_idx + 1
 
 
+def _reconstruct_while_loops(code):
+    """Collapse `while (true) { if (!(cond)) break; ... }` into `while (cond) { ... }`."""
+    visible = [l for l in code if l.visible and l.decompiled]
+    i = 0
+    while i < len(visible):
+        if visible[i].decompiled.strip() != "while (true)":
+            i += 1
+            continue
+        if i + 3 >= len(visible) or visible[i + 1].decompiled.strip() != "{":
+            i += 1
+            continue
+        close_idx = _find_matching_brace(visible, i + 1)
+        if close_idx is None or close_idx < i + 3:
+            i += 1
+            continue
+        m_cond = _IF_NOT_BREAK_RE.match(visible[i + 2].decompiled)
+        if not m_cond:
+            i += 1
+            continue
+        cond = m_cond.group(1).strip()
+        if not cond or "ACCU =" in cond:
+            i += 1
+            continue
+        indent = re.match(r"^(\s*)", visible[i].decompiled).group(1)
+        visible[i].decompiled = f"{indent}while ({cond})"
+        visible[i + 2].visible = False
+        i += 1
+
+
+_BRACKET_IDENT_RE = re.compile(r'^\["([A-Za-z_$][A-Za-z0-9_$]*)"\]')
+
+
+def _replace_chained_bracket_props(line_text):
+    """Replace `expr["ident"]` with `expr.ident` outside string/regex literals."""
+    if '["' not in line_text:
+        return line_text
+    out = []
+    i = 0
+    n = len(line_text)
+    in_quote = None
+    while i < n:
+        ch = line_text[i]
+        if in_quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                out.append(line_text[i])
+            elif ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", "`"):
+            in_quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "[" and out and (out[-1].isalnum() or out[-1] in ("_", "$", "]", ")")):
+            m = _BRACKET_IDENT_RE.match(line_text[i:])
+            if m:
+                out.append(".")
+                out.append(m.group(1))
+                i += len(m.group(0))
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _simplify_bracketed_properties(code):
+    """Rewrite chained bracketed identifier accesses like `a[i]["prop"]` -> `a[i].prop`."""
+    for line in code:
+        if line.visible and line.decompiled and '["' in line.decompiled:
+            line.decompiled = _replace_chained_bracket_props(line.decompiled)
+
+
+_INC_DEC_RE = re.compile(r"^(\s*)([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\2\s*([+-])\s*1\)$")
+_COMPOUND_ASSIGN_RE = re.compile(
+    r"^(\s*)([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\2\s+(>>>|>>|<<|\+|-|\*|/|%|\||&|\^)\s+([^,;{}]+)\)$"
+)
+
+
+def _simplify_compound_assignments(code):
+    """Rewrite `r = (r + 1)` -> `r++`, `r = (r - 1)` -> `r--`, and `r = (r + x)` -> `r += x`."""
+    for line in code:
+        if not (line.visible and line.decompiled):
+            continue
+        m_inc = _INC_DEC_RE.match(line.decompiled)
+        if m_inc:
+            indent, reg, op = m_inc.groups()
+            if reg != "ACCU":
+                line.decompiled = f"{indent}{reg}{'++' if op == '+' else '--'}"
+                continue
+        m_cmp = _COMPOUND_ASSIGN_RE.match(line.decompiled)
+        if m_cmp:
+            indent, reg, op, rhs = m_cmp.groups()
+            rhs = rhs.strip()
+            if reg != "ACCU" and "=" not in rhs and _has_balanced_parens(rhs):
+                line.decompiled = f"{indent}{reg} {op}= {rhs}"
+
+
+def _has_balanced_parens(expr):
+    depth = 0
+    for ch in expr:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+_ARR_LIT_INIT_RE = re.compile(r"^(\s*)(r\d+)\s*=\s*\[([^\]]*)\]$")
+_OBJ_LIT_INIT_RE = re.compile(r"^(\s*)(r\d+)\s*=\s*\{([^}]*)\}$")
+
+
+def _hydrate_literals(code):
+    """Fold sequential array/object boilerplate initialization writes into the literal.
+
+    Examples:
+      `r6 = [0, 0]; r6[0] = r2; r6[1] = r1.value` -> `r6 = [r2, r1.value]`
+      `r2 = {"a": null, "b": null}; r2.a = x; r2.b = y` -> `r2 = {"a": x, "b": y}`
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    i = 0
+    n = len(visible)
+    while i < n:
+        line_text = visible[i].decompiled
+
+        # 1. Array literal hydration
+        m_arr = _ARR_LIT_INIT_RE.match(line_text)
+        if m_arr:
+            indent, reg, inner = m_arr.groups()
+            reg_re = re.compile(rf"\b{re.escape(reg)}\b")
+            elems = [e.strip() for e in inner.split(",")] if inner.strip() else []
+            # Only hydrate simple flat boilerplates (no nested brackets/braces/commas in strings)
+            if all(not any(c in e for c in "[]{}'\"") for e in elems):
+                j = i + 1
+                expected_idx = 0
+                updates = []
+                while j < n:
+                    m_set = re.match(rf"^\s*{re.escape(reg)}\[(\d+)\]\s*=\s*(.+)$", visible[j].decompiled)
+                    if not m_set:
+                        break
+                    idx_val = int(m_set.group(1))
+                    rhs = m_set.group(2).strip()
+                    if idx_val != expected_idx or reg_re.search(rhs):
+                        break
+                    updates.append((idx_val, rhs))
+                    expected_idx += 1
+                    j += 1
+                if updates and (not elems or len(updates) <= len(elems)):
+                    new_elems = list(elems)
+                    for idx_val, rhs in updates:
+                        if idx_val < len(new_elems):
+                            new_elems[idx_val] = rhs
+                        else:
+                            new_elems.append(rhs)
+                    visible[i].decompiled = f"{indent}{reg} = [{', '.join(new_elems)}]"
+                    for k in range(i + 1, j):
+                        visible[k].visible = False
+                    i = j
+                    continue
+
+        # 2. Object literal hydration
+        m_obj = _OBJ_LIT_INIT_RE.match(line_text)
+        if m_obj:
+            indent, reg, inner = m_obj.groups()
+            reg_re = re.compile(rf"\b{re.escape(reg)}\b")
+            pairs = []
+            parse_ok = True
+            if inner.strip():
+                for part in inner.split(","):
+                    m_kv = re.match(r'^\s*("(?:[^"\\]|\\.)*"|[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(.+)$', part)
+                    if not m_kv:
+                        parse_ok = False
+                        break
+                    k_raw, v_raw = m_kv.group(1), m_kv.group(2).strip()
+                    if any(c in v_raw for c in "[]{}"):
+                        parse_ok = False
+                        break
+                    pairs.append([k_raw, v_raw])
+            if parse_ok:
+                j = i + 1
+                updates = []
+                while j < n:
+                    m_set = re.match(rf"^\s*{re.escape(reg)}\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(.+)$", visible[j].decompiled)
+                    if not m_set:
+                        break
+                    prop, rhs = m_set.group(1), m_set.group(2).strip()
+                    if reg_re.search(rhs):
+                        break
+                    updates.append((prop, rhs))
+                    j += 1
+                if updates:
+                    key_to_idx = {p[0].strip('"'): idx for idx, p in enumerate(pairs)}
+                    new_pairs = [list(p) for p in pairs]
+                    ok = True
+                    for prop, rhs in updates:
+                        if prop in key_to_idx:
+                            new_pairs[key_to_idx[prop]][1] = rhs
+                        else:
+                            key_to_idx[prop] = len(new_pairs)
+                            new_pairs.append([f'"{prop}"', rhs])
+                    if ok:
+                        kv_str = ", ".join(f"{k}: {v}" for k, v in new_pairs)
+                        visible[i].decompiled = f"{indent}{reg} = {{{kv_str}}}"
+                        for k in range(i + 1, j):
+                            visible[k].visible = False
+                        i = j
+                        continue
+
+        i += 1
+
+
+def _is_accu_dead_from(visible, start_idx, stop_idx=None):
+    """Return True if `ACCU` is provably overwritten or exits before being read."""
+    n = len(visible) if stop_idx is None else min(stop_idx, len(visible))
+    accu_re = re.compile(r"\bACCU\b")
+    for j in range(start_idx, n):
+        s = visible[j].decompiled.strip()
+        if not s or s == "{" or s == "}":
+            continue
+        if s.startswith("ACCU = "):
+            rhs = s[len("ACCU = "):]
+            return not accu_re.search(rhs)
+        if s.startswith(("return ", "throw ")) or s in ("return", "throw"):
+            return not accu_re.search(s)
+        if accu_re.search(s):
+            return False
+        if s.startswith(("else", "catch", "finally", "while", "for", "switch", "case", "default", "break", "continue")):
+            return False
+        if s.startswith("if ") or s.startswith("if("):
+            return False
+    # Reached end of function body without reading ACCU
+    return stop_idx is None
+
+
+def _find_if_extent(visible, if_idx):
+    """Given the index of an `if (...)` header (possibly multi-line), return
+    `(open_brace_idx, end_idx)` where `end_idx` is the index immediately after
+    the entire `if ... [else ...]` statement, or `(None, None)` for single-line `if ... break/continue`.
+    """
+    n = len(visible)
+    j = if_idx
+    # Skip continuation lines of multi-line compound `if` (`&& ...` / `|| ...`)
+    while j + 1 < n and visible[j + 1].decompiled.strip().startswith(("&&", "||")):
+        j += 1
+    first_s = visible[if_idx].decompiled.strip()
+    if j == if_idx and (first_s.endswith(" break") or first_s.endswith(" continue")):
+        return None, j + 1
+    if j + 1 >= n or visible[j + 1].decompiled.strip() != "{":
+        return None, None
+    open_idx = j + 1
+    close_idx = _find_matching_brace(visible, open_idx)
+    if close_idx is None:
+        return None, None
+    end_idx = close_idx + 1
+    # Follow any chained `else { ... }` or `else if (...) { ... }`
+    while end_idx < n and visible[end_idx].decompiled.strip() == "else":
+        if end_idx + 1 < n and visible[end_idx + 1].decompiled.strip() == "{":
+            else_close = _find_matching_brace(visible, end_idx + 1)
+            if else_close is None:
+                return None, None
+            end_idx = else_close + 1
+        else:
+            return None, None
+    return open_idx, end_idx
+
+
+def _accu_read_in_range(visible, start_idx, end_idx):
+    """Return True if `ACCU` is read before being overwritten in `visible[start_idx:end_idx]`."""
+    accu_re = re.compile(r"\bACCU\b")
+    for k in range(start_idx, end_idx):
+        s = visible[k].decompiled.strip()
+        if s.startswith("ACCU = "):
+            if accu_re.search(s[len("ACCU = "):]):
+                return True
+            continue
+        if accu_re.search(s):
+            return True
+    return False
+
+
+_SHORT_CIRCUIT_ACCU_RE = re.compile(
+    r"((?:&&|\|\|)\s*\()ACCU\s*=\s*([^,()]+|\([^)]*\)),\s*(!?\s*\2\b(?:\s*(?:==|!=|===|!==|<|<=|>|>=)\s*[^)]+)?)\)"
+)
+
+
+def _eliminate_dead_accu_around_if(code):
+    """Remove redundant `ACCU = expr` lines before `if (...)` and redundant
+    `ACCU = expr,` writes inside compound `if` short-circuit headers when
+    `ACCU` is provably dead across and after the `if` statement.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    n = len(visible)
+    for i in range(n):
+        s = visible[i].decompiled.strip()
+        if not (s.startswith("if (") or s.startswith("if(")):
+            continue
+        open_idx, end_idx = _find_if_extent(visible, i)
+        if end_idx is None:
+            continue
+
+        # Check if ACCU is dead in the if/else body and after the if statement
+        body_reads_accu = open_idx is not None and _accu_read_in_range(visible, open_idx, end_idx)
+        if body_reads_accu or not _is_accu_dead_from(visible, end_idx):
+            continue
+
+        # 1. Strip `ACCU = expr,` inside multi-line short-circuit clauses of this `if`
+        hdr_end = open_idx if open_idx is not None else end_idx
+        for h in range(i, hdr_end):
+            if "ACCU = " in visible[h].decompiled:
+                visible[h].decompiled = _SHORT_CIRCUIT_ACCU_RE.sub(r"\1\3)", visible[h].decompiled)
+
+        # 2. Hide preceding `ACCU = expr` if `ACCU` is not read in the `if` header
+        #    and `expr` is either pure or already evaluated inside the `if` condition.
+        if i > 0 and visible[i - 1].visible:
+            prev_s = visible[i - 1].decompiled.strip()
+            if prev_s.startswith("ACCU = "):
+                rhs = prev_s[len("ACCU = "):].strip()
+                hdr_text = "\n".join(visible[h].decompiled for h in range(i, hdr_end))
+                if not re.search(r"\bACCU\b", hdr_text):
+                    if "(" not in rhs or rhs in hdr_text or rhs.strip("()") in hdr_text:
+                        visible[i - 1].visible = False
+
+
+def _reconstruct_array_destructuring(code):
+    """Collapse V8's `GetIterator` + `try/catch` array destructuring sequence
+    (e.g. `const [a, b = ""] = iter`) into `;[a, b = ""] = iter`.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    i = 0
+    n = len(visible)
+    while i < n:
+        m_it = _GET_ITER_RE.match(visible[i].decompiled)
+        if not m_it or i + 10 >= n:
+            i += 1
+            continue
+
+        indent, r_it, iterable = m_it.groups()
+        # Next line is `r_done = false` (or `r_next = r_it.next` then `r_done = false`)
+        j = i + 1
+        r_next = None
+        m_next = _ITER_NEXT_RE.match(visible[j].decompiled)
+        if m_next and m_next.group(2) == r_it:
+            r_next = m_next.group(1)
+            j += 1
+        if j >= n:
+            i += 1
+            continue
+        m_done = _ITER_DONE_INIT_RE.match(visible[j].decompiled)
+        if not m_done:
+            i += 1
+            continue
+        r_done = m_done.group(1)
+
+        # Find `try` within a few setup lines
+        try_idx = None
+        for k in range(j + 1, min(j + 8, n)):
+            s = visible[k].decompiled.strip()
+            if s == "try":
+                try_idx = k
+                break
+        if try_idx is None or try_idx + 2 >= n or visible[try_idx + 1].decompiled.strip() != "{":
+            i += 1
+            continue
+
+        try_close = _find_matching_brace(visible, try_idx + 1)
+        if try_close is None or try_close < try_idx + 5:
+            i += 1
+            continue
+
+        # Must NOT contain `while (true)` (that's a `for..of` loop)
+        if any(visible[k].decompiled.strip() == "while (true)" for k in range(try_idx + 2, try_close)):
+            i += 1
+            continue
+
+        # Check end of `try` body: `r_err = -1` and `r_mode = -1`
+        m_m = re.match(r"^\s*(r\d+)\s*=\s*-1$", visible[try_close - 1].decompiled)
+        m_e = re.match(r"^\s*(r\d+)\s*=\s*-1$", visible[try_close - 2].decompiled)
+        if not (m_m and m_e):
+            i += 1
+            continue
+        r_mode = m_m.group(1)
+        r_err = m_e.group(1)
+
+        # Parse all element extraction blocks inside `try { ... }` before `r_err = -1`
+        call_pat = re.escape(f"{r_next}()") if r_next else re.escape(f"{r_it}.next()")
+        cur = try_idx + 2
+        stop = try_close - 2
+        targets = []
+        parse_ok = True
+        while cur < stop:
+            s = visible[cur].decompiled.strip()
+            # Optional `ACCU = false` / `ACCU = r_done`
+            if s in ("ACCU = false", f"ACCU = {r_done}"):
+                cur += 1
+                continue
+
+            # Form A (plain element):
+            #   if ((!false / !r_done)
+            #       && (r_done = true, r_res = r_it.next(), ACCU = r_res.done, !r_res.done))
+            #   { r_done = false; ACCU = r_res.value } else { ACCU = undefined }
+            #   target = ACCU
+            if s in ("if ((!false)", f"if ((!{r_done})") and cur + 10 < stop:
+                m_and = re.match(
+                    rf"^\s*&&\s*\({re.escape(r_done)}\s*=\s*true,\s*(r\d+)\s*=\s*{call_pat},\s*(?:ACCU\s*=\s*\1\.done,\s*)?!\1\.done\)\)$",
+                    visible[cur + 1].decompiled,
+                )
+                if (
+                    m_and
+                    and visible[cur + 2].decompiled.strip() == "{"
+                    and visible[cur + 3].decompiled.strip() == f"{r_done} = false"
+                    and visible[cur + 4].decompiled.strip() == f"ACCU = {m_and.group(1)}.value"
+                    and visible[cur + 5].decompiled.strip() == "}"
+                    and visible[cur + 6].decompiled.strip() == "else"
+                    and visible[cur + 7].decompiled.strip() == "{"
+                    and visible[cur + 8].decompiled.strip() == "ACCU = undefined"
+                    and visible[cur + 9].decompiled.strip() == "}"
+                ):
+                    m_tgt = re.match(r"^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*ACCU$", visible[cur + 10].decompiled)
+                    if m_tgt:
+                        targets.append(m_tgt.group(1))
+                        cur += 11
+                        continue
+
+            # Form B (element with default value):
+            #   if ((false / r_done)
+            #       || (r_done = true, r_res = r_it.next(), ACCU = r_res.done, r_res.done)
+            #       || (r_done = false, ACCU = r_res.value, r_res.value == undefined))
+            #   { ACCU = defaultExpr }
+            #   target = ACCU
+            if s in ("if ((false)", f"if (({r_done})") and cur + 6 < stop:
+                m_or1 = re.match(
+                    rf"^\s*\|\|\s*\({re.escape(r_done)}\s*=\s*true,\s*(r\d+)\s*=\s*{call_pat},\s*(?:ACCU\s*=\s*\1\.done,\s*)?\1\.done\)$",
+                    visible[cur + 1].decompiled,
+                )
+                if m_or1:
+                    r_res = m_or1.group(1)
+                    m_or2 = re.match(
+                        rf"^\s*\|\|\s*\({re.escape(r_done)}\s*=\s*false,\s*(?:ACCU\s*=\s*{re.escape(r_res)}\.value,\s*)?{re.escape(r_res)}\.value\s*==\s*undefined\)\)$",
+                        visible[cur + 2].decompiled,
+                    )
+                    if (
+                        m_or2
+                        and visible[cur + 3].decompiled.strip() == "{"
+                        and visible[cur + 4].decompiled.strip().startswith("ACCU = ")
+                        and visible[cur + 5].decompiled.strip() == "}"
+                    ):
+                        def_expr = visible[cur + 4].decompiled.strip()[len("ACCU = "):].strip()
+                        m_tgt = re.match(r"^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*ACCU$", visible[cur + 6].decompiled)
+                        if m_tgt:
+                            targets.append(f"{m_tgt.group(1)} = {def_expr}")
+                            cur += 7
+                            continue
+
+            parse_ok = False
+            break
+
+        if not parse_ok or not targets:
+            i += 1
+            continue
+
+        # Match the standard iterator-closing epilogue after `try { ... }`:
+        # `catch (_err) { ... }`, `if (!r_done) { ... }`, `if (r_mode === 0) { ... }`
+        ep = try_close + 1
+        if ep + 1 >= n or not visible[ep].decompiled.strip().startswith("catch"):
+            i += 1
+            continue
+        catch_close = _find_matching_brace(visible, ep + 1)
+        if catch_close is None:
+            i += 1
+            continue
+        ep = catch_close + 1
+        if ep < n and visible[ep].decompiled.strip() == f"ACCU = {r_done}":
+            ep += 1
+        if ep + 1 < n and visible[ep].decompiled.strip() == f"if (!{r_done})" and visible[ep + 1].decompiled.strip() == "{":
+            done_close = _find_matching_brace(visible, ep + 1)
+            if done_close is None:
+                i += 1
+                continue
+            ep = done_close + 1
+        if ep < n and visible[ep].decompiled.strip() == f"ACCU = ({r_mode} === 0)":
+            ep += 1
+        if ep + 1 < n and visible[ep].decompiled.strip() == f"if ({r_mode} === 0)" and visible[ep + 1].decompiled.strip() == "{":
+            mode_close = _find_matching_brace(visible, ep + 1)
+            if mode_close is None:
+                i += 1
+                continue
+            ep = mode_close + 1
+
+        # Hide the entire destructuring sequence and replace with `;[t1, t2] = iterable`
+        for k in range(i + 1, ep):
+            # Preserve any non-iterator setup assignments between `r_done = false` and `try`
+            # (e.g. `r2 = a0` if `r2` is used later).
+            if j < k < try_idx:
+                m_s = _REG_ASSIGN_RE.match(visible[k].decompiled)
+                if m_s and m_s.group(2) not in (r_it, r_done, r_err, r_mode) and not _PURE_SETUP_RE.match(visible[k].decompiled):
+                    continue
+            visible[k].visible = False
+
+        visible[i].decompiled = f"{indent};[{', '.join(targets)}] = {iterable}"
+        i = ep
+
+
+_OPT_CHAIN_L1_RE = re.compile(r"^(\s*)if\s*\(\((.+?)\s*==\s*null\)$")
+_OPT_CHAIN_L2_RE = re.compile(r"^\s*\|\|\s*\((?:ACCU\s*=\s*.+?,\s*)?(.+?)\s*==\s*undefined\)\)$")
+
+
+def _reconstruct_optional_chaining_and_ternary(code):
+    """Collapse:
+    1. Optional chaining: `if ((x == null) || (x == undefined)) { ACCU = undefined } else { ACCU = x.prop }`
+       -> `ACCU = x?.prop` (folded into `r = x?.prop` or `return x?.prop` when immediately consumed).
+    2. Simple ternary: `if (cond) { ACCU = a } else { ACCU = b }`
+       -> `ACCU = (cond ? a : b)` (folded into `r = ...` or `return ...` when immediately consumed).
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    i = 0
+    n = len(visible)
+    while i < n:
+        # 1. Optional chaining (`if ((x == null)\n || (x == undefined)) { ACCU = undefined } else { ACCU = x.prop }`)
+        m1 = _OPT_CHAIN_L1_RE.match(visible[i].decompiled)
+        if m1 and i + 8 < n:
+            indent, expr1 = m1.groups()
+            expr1 = expr1.strip()
+            m2 = _OPT_CHAIN_L2_RE.match(visible[i + 1].decompiled)
+            if (
+                m2
+                and m2.group(1).strip() == expr1
+                and visible[i + 2].decompiled.strip() == "{"
+                and visible[i + 3].decompiled.strip() == "ACCU = undefined"
+                and visible[i + 4].decompiled.strip() == "}"
+                and visible[i + 5].decompiled.strip() == "else"
+                and visible[i + 6].decompiled.strip() == "{"
+                and visible[i + 8].decompiled.strip() == "}"
+            ):
+                else_s = visible[i + 7].decompiled.strip()
+                if else_s.startswith(f"ACCU = {expr1}."):
+                    prop = else_s[len(f"ACCU = {expr1}."):].strip()
+                    opt_expr = f"{expr1}?.{prop}"
+                    for k in range(i + 1, i + 9):
+                        visible[k].visible = False
+                    # Hide preceding `ACCU = expr1` if present
+                    if i > 0 and visible[i - 1].visible and visible[i - 1].decompiled.strip() == f"ACCU = {expr1}":
+                        visible[i - 1].visible = False
+                    # Fold into immediate `r = ACCU` or `return ACCU` if ACCU is dead after
+                    if i + 9 < n and _is_accu_dead_from(visible, i + 10):
+                        nxt_s = visible[i + 9].decompiled.strip()
+                        m_r = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*ACCU$", nxt_s)
+                        if m_r:
+                            visible[i].decompiled = f"{indent}{m_r.group(1)} = {opt_expr}"
+                            visible[i + 9].visible = False
+                            i += 10
+                            continue
+                        if nxt_s == "return ACCU":
+                            visible[i].decompiled = f"{indent}return {opt_expr}"
+                            visible[i + 9].visible = False
+                            i += 10
+                            continue
+                    visible[i].decompiled = f"{indent}ACCU = {opt_expr}"
+                    i += 9
+                    continue
+
+        # 2. Simple ternary (`if (cond) { ACCU = a } else { ACCU = b }`)
+        m_if = re.match(r"^(\s*)if\s*\((.+)\)$", visible[i].decompiled)
+        if m_if and i + 7 < n:
+            indent, cond = m_if.groups()
+            cond = cond.strip()
+            if (
+                not visible[i + 1].decompiled.strip().startswith(("&&", "||"))
+                and visible[i + 1].decompiled.strip() == "{"
+                and visible[i + 2].decompiled.strip().startswith("ACCU = ")
+                and visible[i + 3].decompiled.strip() == "}"
+                and visible[i + 4].decompiled.strip() == "else"
+                and visible[i + 5].decompiled.strip() == "{"
+                and visible[i + 6].decompiled.strip().startswith("ACCU = ")
+                and visible[i + 7].decompiled.strip() == "}"
+            ):
+                t_expr = visible[i + 2].decompiled.strip()[len("ACCU = "):].strip()
+                f_expr = visible[i + 6].decompiled.strip()[len("ACCU = "):].strip()
+                if (
+                    "ACCU" not in cond
+                    and "ACCU" not in t_expr
+                    and "ACCU" not in f_expr
+                    and len(cond) + len(t_expr) + len(f_expr) < 120
+                ):
+                    tern_expr = f"({cond} ? {t_expr} : {f_expr})"
+                    for k in range(i + 1, i + 8):
+                        visible[k].visible = False
+                    if i > 0 and visible[i - 1].visible and visible[i - 1].decompiled.strip() in (f"ACCU = {cond}", f"ACCU = ({cond})"):
+                        visible[i - 1].visible = False
+                    if i + 8 < n and _is_accu_dead_from(visible, i + 9):
+                        nxt_s = visible[i + 8].decompiled.strip()
+                        m_r = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*ACCU$", nxt_s)
+                        if m_r:
+                            visible[i].decompiled = f"{indent}{m_r.group(1)} = {tern_expr}"
+                            visible[i + 8].visible = False
+                            i += 9
+                            continue
+                        if nxt_s == "return ACCU":
+                            visible[i].decompiled = f"{indent}return {tern_expr}"
+                            visible[i + 8].visible = False
+                            i += 9
+                            continue
+                    visible[i].decompiled = f"{indent}ACCU = {tern_expr}"
+                    i += 8
+                    continue
+
+        i += 1
+
+
 def _strip_redundant_if_parens(line_text):
     """Simplify `if ((expr))` -> `if (expr)` when the inner parens wrap the whole condition."""
     m = re.match(r"^(\s*if\s*)\(\((.+)\)\)(\s*(?:break|continue)?)$", line_text)
@@ -660,8 +1272,15 @@ def apply_idiomatic_passes(code):
     """Run all semantics-preserving readability passes on a function's CodeLine list."""
     if not code:
         return
+    _simplify_bracketed_properties(code)
     _reconstruct_for_of_loops(code)
+    _reconstruct_array_destructuring(code)
     _reconstruct_for_in_loops(code)
     _reconstruct_for_loops(code)
+    _reconstruct_while_loops(code)
     _reconstruct_define_class(code)
+    _hydrate_literals(code)
+    _reconstruct_optional_chaining_and_ternary(code)
+    _eliminate_dead_accu_around_if(code)
+    _simplify_compound_assignments(code)
     _eliminate_dead_stores(code)
