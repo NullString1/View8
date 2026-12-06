@@ -398,6 +398,24 @@ def parse_file(file: str = "test.txt") -> Dict[str, SharedFunctionInfo]:
             set_repeat_line_flag(True)
             parse_shared_function_info(lines, "start")
 
+    # Reconcile constant-pool function references (`func__0xADDR` or `func_X_0xADDR`)
+    # against parsed SFI names by heap address so anonymous arrow functions match.
+    addr_to_name = {}
+    for fname in all_functions:
+        m_addr = re.search(r"_(0x[0-9a-fA-F]+)$", fname)
+        if m_addr:
+            addr_to_name[m_addr.group(1).lower()] = fname
+    for sfi in all_functions.values():
+        if not sfi.const_pool:
+            continue
+        for i, entry in enumerate(sfi.const_pool):
+            if isinstance(entry, str) and entry.startswith("func_") and entry not in all_functions:
+                m_addr = re.search(r"_(0x[0-9a-fA-F]+)$", entry)
+                if m_addr:
+                    resolved = addr_to_name.get(m_addr.group(1).lower())
+                    if resolved:
+                        sfi.const_pool[i] = resolved
+
     return all_functions
 
 

@@ -658,10 +658,24 @@ class SimplifyCode:
             return self.replace_reg_with_constant(line, reg_scope)
 
         reg, value = line.split(" = ", 1)
+        raw_rhs = value
         value = self.replace_reg_with_constant(value, reg_scope)
 
         # Add the new reg to the reg scope dictionary
         self.add_reg_to_reg_scope(reg, value, reg_scope, prev_reg_scope, overwritten_regs)
+        # When `rN = ACCU` materializes a non-constant expression (call, allocation,
+        # object/array literal) into rN, point ACCU at `rN` so subsequent reads of
+        # ACCU (e.g. `Star6; Star7` or `Star1; JumpIfFalse`) reuse `rN` instead of
+        # re-executing the call/allocation.
+        if (
+            raw_rhs == "ACCU"
+            and value != "ACCU"
+            and reg != "ACCU"
+            and not reg_is_constant(reg, value)
+            and "ACCU" in reg_scope
+        ):
+            prev_accu_idx = reg_scope["ACCU"].all_initialized_index[0]
+            reg_scope["ACCU"] = Register(reg, prev_accu_idx)
         value = re.sub(r"^mutable ", "", value)
         return f"{reg} = {value}"
 

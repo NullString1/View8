@@ -367,6 +367,33 @@ def is_valid_js_identifier(name: str) -> bool:
     return bool(_IDENTIFIER_RE.match(name))
 
 
+_V8_ESCAPE_RE = re.compile(r'\\([\\nrt"\'0bfv]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})')
+_V8_SIMPLE_ESCAPES = {
+    "\\": "\\",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    '"': '"',
+    "'": "'",
+    "0": "\0",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+}
+
+
+def _unescape_v8_short_print(text: str) -> str:
+    """Unescape C-style escapes emitted by V8's String::ShortPrint in `<String[N]: #...>`."""
+    def _repl(match):
+        esc = match.group(1)
+        if esc in _V8_SIMPLE_ESCAPES:
+            return _V8_SIMPLE_ESCAPES[esc]
+        if esc.startswith(("x", "u")):
+            return chr(int(esc[1:], 16))
+        return match.group(0)
+    return _V8_ESCAPE_RE.sub(_repl, text)
+
+
 def clean_pool_value(raw_str: str) -> str:
     """Convert raw pool description strings into clean JS literals."""
     if not isinstance(raw_str, str):
@@ -388,9 +415,13 @@ def clean_pool_value(raw_str: str) -> str:
     # Regular strings: <String[N]: #...> (or two-byte u#...) and
     # non-internalized <String[N]: "..."> (or u"...").
     # (greedy + DOTALL so embedded '>' is preserved)
-    m = re.match(r'^<String\[\d+\]:\s*[uc]?#(.*)>$', raw_str, re.DOTALL)
+    m = re.match(r'^<String\[(\d+)\]:\s*[uc]?#(.*)>$', raw_str, re.DOTALL)
     if m:
-        return json.dumps(m.group(1))
+        declared_len = int(m.group(1))
+        inner = m.group(2)
+        if len(inner) > declared_len and not inner.endswith("...<truncated>"):
+            inner = _unescape_v8_short_print(inner)
+        return json.dumps(inner)
     m = re.match(r'^<String\[\d+\]:\s*[uc]?"(.*)"\s*>$', raw_str, re.DOTALL)
     if m:
         inner = m.group(1)
@@ -537,15 +568,15 @@ def enrich_functions_from_jsc(
     for fn_name, sfi in all_functions.items():
         if not sfi.code or not sfi.const_pool:
             continue
-        has_unknown = any(
-            isinstance(val, str) and val.strip() == "<unknown>"
+        has_enrichable = any(
+            isinstance(val, str) and val.strip() in {"<unknown>", "[]", "{}"}
             for val in sfi.const_pool
         )
         has_ctx_create = any(
             line.v8_instruction and "Create" in line.v8_instruction and "Context" in line.v8_instruction
             for line in sfi.code
         )
-        if not has_unknown and not has_ctx_create:
+        if not has_enrichable and not has_ctx_create:
             continue
 
         raw_bytes_list = []
@@ -570,19 +601,35 @@ def enrich_functions_from_jsc(
             scope_names = extract_scope_info_names(rb, pool_obj, resolved_version, ro_snapshot_checksum=ro_chk)
             if scope_names:
                 sfi.scope_info_names = scope_names
-            if not has_unknown:
+            if not has_enrichable:
                 continue
             entries = describe_pool(rb, pool_obj, resolved_version, ro_snapshot_checksum=ro_chk)
             for idx, desc in entries:
-                if idx < len(sfi.const_pool) and isinstance(sfi.const_pool[idx], str) and sfi.const_pool[idx].strip() == "<unknown>":
-                    if desc is None:
-                        continue
-                    if desc.startswith("<ro-heap ["):
-                        m = re.search(r"\[(\d+),\s*(\d+)\]", desc)
-                        if m:
-                            key = (m.group(1), m.group(2))
-                            if key in ro_strings:
-                                desc = f"<ro-heap [{key[0]},{key[1]}] = {json.dumps(ro_strings[key])}>"
-                    sfi.const_pool[idx] = clean_pool_value(desc)
+                if idx >= len(sfi.const_pool) or not isinstance(sfi.const_pool[idx], str):
+                    continue
+                cur_val = sfi.const_pool[idx].strip()
+                if cur_val not in {"<unknown>", "[]", "{}"}:
+                    continue
+                if desc is None:
+                    continue
+                if "<ro-heap [" in desc:
+                    def _sub_ro(m_ro):
+                        key = (m_ro.group(1), m_ro.group(2))
+                        if key in ro_strings:
+                            if desc.startswith("<ro-heap [") and m_ro.start() == 0 and m_ro.end() == len(desc):
+                                return f"<ro-heap [{key[0]},{key[1]}] = {json.dumps(ro_strings[key])}>"
+                            return json.dumps(ro_strings[key])
+                        return m_ro.group(0)
+                    desc = re.sub(r"<ro-heap \[(\d+),\s*(\d+)\]>", _sub_ro, desc)
+                cleaned = clean_pool_value(desc)
+                # Only overwrite placeholder `[]`/`{}` when snapshot decoded a valid JS literal
+                if cur_val == "<unknown>" or (
+                    cur_val in {"[]", "{}"}
+                    and cleaned not in {"<unknown>", "[]", "{}"}
+                    and "<ro-heap" not in cleaned
+                    and "<unknown>" not in cleaned
+                    and cleaned.startswith(cur_val[0])
+                ):
+                    sfi.const_pool[idx] = cleaned
         except Exception:
             continue

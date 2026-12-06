@@ -58,12 +58,49 @@ def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None, d8_
     return all_functions
 
 
+def _order_parents_first(all_functions):
+    """Order functions so declarers/parents are decompiled before child closures
+    referenced in their constant pools (works for both top-down `--no-lazy`
+    dumps and bottom-up `.jsc` / `d8` dumps).
+    """
+    names = list(all_functions)[::-1]
+    name_set = set(names)
+    children_of = {n: [] for n in names}
+    in_degree = {n: 0 for n in names}
+
+    for n in names:
+        pool = getattr(all_functions[n], "const_pool", None) or []
+        seen = set()
+        for entry in pool:
+            if isinstance(entry, str) and entry in name_set and entry != n and entry not in seen:
+                seen.add(entry)
+                children_of[n].append(entry)
+                in_degree[entry] += 1
+
+    queue = [n for n in names if in_degree[n] == 0]
+    ordered = []
+    idx = 0
+    while idx < len(queue):
+        cur = queue[idx]
+        idx += 1
+        ordered.append(cur)
+        for ch in children_of[cur]:
+            in_degree[ch] -= 1
+            if in_degree[ch] == 0:
+                queue.append(ch)
+
+    if len(ordered) < len(names):
+        seen_ord = set(ordered)
+        ordered.extend(n for n in names if n not in seen_ord)
+    return ordered
+
+
 def decompile(all_functions):
     from Simplify.function_context_stack import function_context_stack
     function_context_stack.reset()
     global_vars = GlobalVars()
     print(f"Decompiling {len(all_functions)} functions.")
-    for name in list(all_functions)[::-1]:
+    for name in _order_parents_first(all_functions):
         all_functions[name].decompile(global_vars)
 
 

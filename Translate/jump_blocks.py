@@ -242,7 +242,7 @@ class JumpBlocks:
             except (KeyError, ValueError, IndexError):
                 pass
         if catch_jump:
-            self.code[catch_jump.start].translated += "\n}\ncatch\n{"
+            self.code[catch_jump.start].translated += "\n}\ncatch (_err)\n{\nACCU = _err"
             catch_end = self.close_section(catch_jump.start, catch_jump.end)
             catch_jump.end = catch_end
             catch_jump.try_start = try_jmp.start
@@ -466,26 +466,43 @@ class JumpBlocks:
                 key=lambda x: x.start
             )
 
-        # if last_if just skips a jump (far jump) change last_if.end to the end og the jump
-        if far_jump := self.jump_table['Jump'].get(self.get_relative_offset(last_if.start, 1), None):
+        # If last_if jumps right over an unconditional jump (far jump), rewrite
+        # last_if to target the far jump's destination and invert its condition
+        # so the enter-body polarity is preserved.
+        far_jump = self.jump_table['Jump'].get(self.get_relative_offset(last_if.start, 1), None)
+        if far_jump and last_if.end == far_jump.start:
             last_if.end = far_jump.end
+            last_if._body_entry_end = far_jump.start
+            self.invert_if_statement(last_if)
             self.jump_done(far_jump)
+        else:
+            last_if._body_entry_end = last_if.start
 
         return last_if
 
     def invert_if_statement(self, statement):
         line = self.code[statement.start].translated
         if " != " in line:
-            self.code[statement.start].translated = line.replace(" != ", " == ")
+            self.code[statement.start].translated = line.replace(" != ", " == ", 1)
+            return
+        if " == " in line:
+            self.code[statement.start].translated = line.replace(" == ", " != ", 1)
+            return
+        if " !== " in line:
+            self.code[statement.start].translated = line.replace(" !== ", " === ", 1)
+            return
+        if " === " in line:
+            self.code[statement.start].translated = line.replace(" === ", " !== ", 1)
             return
         if "!" in line:
-            self.code[statement.start].translated = line.replace("!", "")
+            self.code[statement.start].translated = line.replace("!", "", 1)
             return
-        self.code[statement.start].translated = line.replace("(", "(!")
+        self.code[statement.start].translated = line.replace("(", "(!", 1)
 
     def get_or_and_table(self, all_if, last_if):
-        known_type_table = {self.get_relative_offset(last_if.start, 1): "||", last_if.end: "&&"}
-        known_types = [(self.get_relative_offset(last_if.start, 1), "||"), (last_if.end, "&&")]
+        body_entry_end = getattr(last_if, "_body_entry_end", last_if.start)
+        known_type_table = {body_entry_end: "||", last_if.end: "&&"}
+        known_types = [(body_entry_end, "||"), (last_if.end, "&&")]
 
         while known_types:
             known_start, known_type = known_types.pop(0)

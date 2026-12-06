@@ -197,10 +197,6 @@ class SharedFunctionInfo:
                     pat = value[1:-1]
             else:
                 pat = str(value).strip('"')
-            # V8 --print-bytecode prints C-escaped backslashes in <String[N]: #...>
-            # (e.g. `\\[` for `\[`). Unescape double backslashes and escape any bare `/`.
-            if "\\\\" in pat:
-                pat = pat.replace("\\\\", "\\")
             # Escape any unescaped `/` outside character classes so `/pat/flags` parses
             out_chars = []
             escaped = False
@@ -252,13 +248,19 @@ class SharedFunctionInfo:
             # Replace obj["prop"] with obj.prop (only on valid JS identifiers, not numbers)
             text = prop_re.sub(r'\1.\2', text)
             # Remove redundant ACCU = call(...) only when it is a standalone call
-            # statement and the next visible line does not consume ACCU.
+            # statement and the next visible line neither consumes ACCU nor exits
+            # a block/branch (where the join point may read ACCU).
             stripped = text.strip()
             if stripped.startswith("ACCU = "):
                 call_expr = stripped[7:]
+                next_line = (
+                    visible_lines[idx + 1].decompiled.strip()
+                    if idx + 1 < len(visible_lines)
+                    else ""
+                )
                 next_uses_accu = (
-                    idx + 1 < len(visible_lines)
-                    and "ACCU" in (visible_lines[idx + 1].decompiled or "")
+                    "ACCU" in next_line
+                    or next_line in {"}", "break", "continue"}
                 )
                 if call_re.match(call_expr) and not next_uses_accu:
                     indent = text[:len(text) - len(text.lstrip())]
