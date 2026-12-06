@@ -385,10 +385,19 @@ def clean_pool_value(raw_str: str) -> str:
     if m:
         return f"{m.group(1)}n"
 
-    # Regular strings: <String[N]: #...> (greedy + DOTALL so embedded '>' is preserved)
-    m = re.match(r"^<String\[\d+\]:\s*#(.*)>$", raw_str, re.DOTALL)
+    # Regular strings: <String[N]: #...> (or two-byte u#...) and
+    # non-internalized <String[N]: "..."> (or u"...").
+    # (greedy + DOTALL so embedded '>' is preserved)
+    m = re.match(r'^<String\[\d+\]:\s*[uc]?#(.*)>$', raw_str, re.DOTALL)
     if m:
         return json.dumps(m.group(1))
+    m = re.match(r'^<String\[\d+\]:\s*[uc]?"(.*)"\s*>$', raw_str, re.DOTALL)
+    if m:
+        inner = m.group(1)
+        try:
+            return json.dumps(json.loads(f'"{inner}"'))
+        except ValueError:
+            return json.dumps(inner)
 
     # Oddball / root / ro-heap values
     if raw_str.startswith("<root: ") or raw_str.startswith("<ro-heap "):

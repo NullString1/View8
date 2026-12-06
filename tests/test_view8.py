@@ -77,6 +77,20 @@ class TestPoolInfo(unittest.TestCase):
             clean_pool_value("<String[28]: #usage: node check.js <input>>"),
             '"usage: node check.js <input>"',
         )
+        # Non-internalized strings are printed with double quotes instead of `#`
+        self.assertEqual(
+            clean_pool_value('<String[11]: "hello world">'),
+            '"hello world"',
+        )
+        self.assertEqual(
+            clean_pool_value('<String[18]: "line1\\nline2 <tag>">'),
+            '"line1\\nline2 <tag>"',
+        )
+        # Two-byte / Unicode strings printed with `u#` or `u"..."`
+        self.assertEqual(
+            clean_pool_value('<String[84111]: u#...<truncated>>'),
+            '"...<truncated>"',
+        )
         self.assertEqual(clean_pool_value("<smi -42>"), "-42")
         self.assertEqual(clean_pool_value("<Odd Oddball: undefined>"), "undefined")
         self.assertEqual(clean_pool_value("<Odd Oddball: true>"), "true")
@@ -312,6 +326,28 @@ class TestTranslateTable(unittest.TestCase):
             operands["TestUndetectable"](_Op("TestUndetectable")),
             "ACCU = (ACCU == null)",
         )
+
+    def test_regex_const_pool_unescaping_and_slash_escaping(self):
+        from Parser.shared_function_info import SharedFunctionInfo
+        from Translate.jump_blocks import CodeLine
+
+        sfi = SharedFunctionInfo()
+        sfi.name = "rx"
+        # V8 --print-bytecode prints `\\[` and bare `/` inside `<String[N]: #...>`
+        sfi.const_pool = [
+            clean_pool_value(r"<String[11]: #^\\[[a-z/]+$>"),
+            clean_pool_value(r"<String[7]: #foo/bar>"),
+            clean_pool_value(r"<String[0]: #>"),
+        ]
+        sfi.code = [
+            CodeLine(decompiled="r0 = /ConstPool[0]/g"),
+            CodeLine(decompiled="r1 = /ConstPool[1]/i"),
+            CodeLine(decompiled="r2 = /ConstPool[2]/"),
+        ]
+        sfi.replace_const_pool({})
+        self.assertEqual(sfi.code[0].decompiled, r"r0 = /^\[[a-z/]+$/g")
+        self.assertEqual(sfi.code[1].decompiled, r"r1 = /foo\/bar/i")
+        self.assertEqual(sfi.code[2].decompiled, r"r2 = /(?:)/")
 
     def test_function_kinds_and_bigint(self):
         sfi = SharedFunctionInfo()

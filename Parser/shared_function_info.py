@@ -183,15 +183,55 @@ class SharedFunctionInfo:
                 return value.strip('"')
             return value
     
-        # Regular expression to match patterns A[NUMBER] or B[NUMBER]
+        # Replace /ConstPool[N]/flags with properly unescaped JS regex literals
+        def _regex_replacement(match):
+            index = int(match.group(1))
+            flags = match.group(2)
+            if self.const_pool is None or not (0 <= index < len(self.const_pool)):
+                return match.group(0)
+            value = self.const_pool[index]
+            if isinstance(value, str) and value.startswith('"') and value.endswith('"'):
+                try:
+                    pat = json.loads(value)
+                except ValueError:
+                    pat = value[1:-1]
+            else:
+                pat = str(value).strip('"')
+            # V8 --print-bytecode prints C-escaped backslashes in <String[N]: #...>
+            # (e.g. `\\[` for `\[`). Unescape double backslashes and escape any bare `/`.
+            if "\\\\" in pat:
+                pat = pat.replace("\\\\", "\\")
+            # Escape any unescaped `/` outside character classes so `/pat/flags` parses
+            out_chars = []
+            escaped = False
+            in_class = False
+            for ch in pat:
+                if escaped:
+                    out_chars.append(ch)
+                    escaped = False
+                elif ch == "\\":
+                    out_chars.append(ch)
+                    escaped = True
+                elif ch == "[":
+                    in_class = True
+                    out_chars.append(ch)
+                elif ch == "]" and in_class:
+                    in_class = False
+                    out_chars.append(ch)
+                elif ch == "/" and not in_class:
+                    out_chars.append("\\/")
+                else:
+                    out_chars.append(ch)
+            return f"/{''.join(out_chars) or '(?:)'}/{flags}"
+
+        regex_pattern = r'/ConstPool\[(\d+)\]/([a-z]*)'
         pattern = r'(ConstPoolLiteral|ConstPool)\[(\d+)\]'
 
-        #replacements = {f"ConstPool[{idx}]": var.strip('"') for idx, var in enumerate(self.const_pool)}
-        #replacements.update({f"ConstPoolLiteral[{idx}]": var for idx, var in enumerate(self.const_pool)})
-        
         for line in self.code:
             if "ConstPool" not in line.decompiled:
                 continue
+            if "/ConstPool[" in line.decompiled:
+                line.decompiled = re.sub(regex_pattern, _regex_replacement, line.decompiled)
             line.decompiled = re.sub(pattern, _replacement, line.decompiled)
 
     def clean_decompiled_code(self):
