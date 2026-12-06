@@ -87,7 +87,9 @@ class JumpBlocks:
             # target, close it before the catch block.
             if start < catch.start <= end == catch.end:
                 end = catch.start
-        if "{" in self.code[end].translated:
+        if "\n}\ncatch" in self.code[end].translated:
+            self.code[end].translated = self.code[end].translated.replace("\n}\ncatch", "\n}\n}\ncatch", 1)
+        elif "{" in self.code[end].translated:
             self.code[end].translated = "\n}\n" + self.code[end].translated
         else:
             self.code[end].translated += "\n}\n"
@@ -274,26 +276,26 @@ class JumpBlocks:
 
         # Handle switch with no end to last case, so close it immediately
         if not switch_end:
-            self.code[swt.last_case_start].translated = self.code[swt.last_case_start].translated.replace("\n{\n", "\n{}\n")
+            self.code[swt.last_case_start].translated = self.code[swt.last_case_start].translated.replace("\n{\n", "\n{}\n") + "\n}\n"
             return True
 
         # Handle switch with no default case
         if len(switch_end) == 1:
-            self.close_section(swt.last_case_start, switch_end[0])
+            end = self.close_section(swt.last_case_start, switch_end[0])
+            self.code[end].translated += "\n}\n"
             return True
 
         # Handle switch with default case
         if len(switch_end) == 2:
             self.code[switch_end[0]].translated += '\n}\ndefault:\n{\n'
             end = self.close_section(switch_end[0], switch_end[1])
+            self.code[end].translated += "\n}\n"
             self.handle_break(switch_end[0], self.get_relative_offset(end, -1))
             return True
 
-        # if len(switch_end) > 1:
-        #     print(f"v8 len of switch end {len(switch_end)} {switch_end} {swt.last_case_start}")
-
         self.code[switch_end[-2]].translated += '\n}\ndefault:\n{\n'
         end = self.close_section(switch_end[-2], switch_end[-1])
+        self.code[end].translated += "\n}\n"
         self.handle_break(switch_end[-2], end)
 
     def handle_int_switch(self, jmp):
@@ -393,7 +395,7 @@ class JumpBlocks:
         cases.sort(key=lambda x: x.end)
 
         # Initialize switch-case statement and end marker
-        case_line = "switch ()\n"
+        case_line = "switch (true)\n{\n"
         switch_end = set()
         prev_case_start = None
 
@@ -425,14 +427,11 @@ class JumpBlocks:
 
         # Close the switch block at the end
         if not switch_end or max(switch_end) == default_case.end:
-            self.code[cases[-1].end].translated = self.code[cases[-1].end].translated.replace("\n{\n", "\n{}\n")
+            self.code[cases[-1].end].translated = self.code[cases[-1].end].translated.replace("\n{\n", "\n{}\n") + "\n}\n"
             return True
 
-        # if (len(switch_end) > 1 and default_case.end not in switch_end) or len(switch_end) > 2:
-        #     print(f"len of switch end {len(switch_end)} {switch_end} {default_case.__dict__}", self.function_name)
-        #     print([i.end for i in cases])
-
         end = self.close_section(cases[-1].start, max(switch_end))
+        self.code[end].translated += "\n}\n"
         self.handle_break(cases[-1].start, self.get_relative_offset(end, -1))
         return True
 

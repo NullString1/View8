@@ -96,7 +96,7 @@ def add_switch_on(obj):
     # sort by jump to
     sorted_dic = sorted(dic.items(), key=lambda x: x[1])
     prev_case_start = obj.offset
-    case_line = "switch (ACCU)\ndefault:\n"
+    case_line = "switch (ACCU)\n{\ndefault:\n"
     last_case = sorted_dic[-1][1]
 
     for key, case_start in sorted_dic:
@@ -173,7 +173,7 @@ operands = {
     "CreateRegExpLiteral": lambda obj: f"ACCU = /ConstPool{obj.args[0]}/{parse_regex_flags(obj.args[2]) if len(obj.args) > 2 else ''}",
     "CreateArrayFromIterable": lambda obj: f"ACCU = Array.from(ACCU)",
     "CreateClosure": lambda obj: f"ACCU = new func ConstPool{obj.args[0]}",
-    "CreateRestParameter": lambda obj: "ACCU = ...",
+    "CreateRestParameter": lambda obj: "ACCU = [...arguments]",
     "CreateMappedArguments": lambda obj: "ACCU = Array.map(a0)",
     "CreateUnmappedArguments": lambda obj: f"ACCU = unmapped(a0)",
 

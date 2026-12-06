@@ -2,6 +2,7 @@ from Translate.translate import translate_bytecode
 from Translate.jump_blocks import CodeLine
 from Simplify.simplify import simplify_translated_bytecode
 
+import json
 import re
 import pickle
 from typing import Dict, List, Optional, Union
@@ -103,11 +104,19 @@ class SharedFunctionInfo:
 
     def create_function_header(self):
         parameters = ', '.join([f'a{i}' for i in range(int(self.argument_count) - 1)])
-        if self.kind == "AsyncFunction":
+        kind = self.kind
+        if kind is None and self.code:
+            has_await = any(
+                line.visible and line.decompiled and re.search(r"\bawait\b", line.decompiled)
+                for line in self.code
+            )
+            if has_await:
+                kind = "AsyncFunction"
+        if kind == "AsyncFunction":
             return f"async function {self.name}({parameters})"
-        if self.kind == "GeneratorFunction":
+        if kind == "GeneratorFunction":
             return f"function* {self.name}({parameters})"
-        if self.kind == "AsyncGeneratorFunction":
+        if kind == "AsyncGeneratorFunction":
             return f"async function* {self.name}({parameters})"
         return f"function {self.name}({parameters})"
 
@@ -166,6 +175,11 @@ class SharedFunctionInfo:
                 if global_symbol:
                     return global_symbol
 
+                if isinstance(value, str) and value.startswith('"') and value.endswith('"'):
+                    try:
+                        return json.loads(value)
+                    except ValueError:
+                        return value[1:-1]
                 return value.strip('"')
             return value
     
@@ -186,6 +200,11 @@ class SharedFunctionInfo:
         visible_lines = [line for line in self.code if line.visible and line.decompiled]
         for idx, line in enumerate(visible_lines):
             text = line.decompiled
+            # Replace V8 special register markers with valid JS equivalents
+            if "<" in text:
+                text = text.replace("<this>", "this").replace("<closure>", "_closure").replace("<new.target>", "new.target")
+            # Avoid invalid JS assignment `this = ...` from derived constructor `Star <this>`
+            text = re.sub(r"^(\s*)this\s*=\s*", r"\1_this = ", text)
             # Replace obj["prop"] with obj.prop (only on valid JS identifiers, not numbers)
             text = prop_re.sub(r'\1.\2', text)
             # Remove redundant ACCU = call(...) only when it is a standalone call

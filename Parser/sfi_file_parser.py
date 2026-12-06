@@ -176,8 +176,9 @@ def parse_const_line(lines, func_name: str):
     if value.startswith("<SharedFunctionInfo"):
         sfi_match = re.search(r"<SharedFunctionInfo\s*([^>]*)>", value)
         sfi_name = sfi_match.group(1).strip() if sfi_match else ""
+        safe_sfi_name = re.sub(r"[^a-zA-Z0-9_$]", "_", sfi_name) if sfi_name else ""
         addr = address.strip() if address else ""
-        func_ref = f"func_{sfi_name}_{addr}" if addr else (f"func_{sfi_name}" if sfi_name else "func_unknown")
+        func_ref = f"func_{safe_sfi_name}_{addr}" if addr else (f"func_{safe_sfi_name}" if safe_sfi_name else "func_unknown")
         next_line = next(lines)
         if next_line is not None:
             set_repeat_line_flag(True)
@@ -209,7 +210,8 @@ def parse_const_line(lines, func_name: str):
         return var_idx, "null"
     if "<root:" in value or "<ro-heap" in value:
         return var_idx, clean_pool_value(value)
-    return var_idx, clean_pool_value(value.rstrip('>').split(" ", 1)[-1])
+    cleaned = value.strip('<>').split(" ", 1)[-1]
+    return var_idx, clean_pool_value(cleaned)
 
 
 def parse_const_array(lines, func_name: str) -> List[str]:
@@ -350,7 +352,7 @@ def parse_shared_function_info(lines, name: str = "", declarer=None) -> str:
             if sfi_m and sfi_m.group(1).strip() and not real_name:
                 real_name = sfi_m.group(1).strip()
 
-    func_id = real_name if real_name else "unknown"
+    func_id = re.sub(r"[^a-zA-Z0-9_$]", "_", real_name) if real_name else "unknown"
     if address:
         sfi.name = f'func_{func_id}_{address}'
     else:
