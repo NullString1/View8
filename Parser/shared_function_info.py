@@ -301,11 +301,13 @@ class SharedFunctionInfo:
             i += 1
 
     def decompile(self, global_vars: GlobalVars):
+        from Simplify.idiomatic import apply_idiomatic_passes
         self.translate_bytecode()
         self.simplify_bytecode()
         self.fill_global_variables(global_vars)
         self.replace_const_pool(global_vars)
         self.clean_decompiled_code()
+        apply_idiomatic_passes(self.code)
 
     def export(self, export_v8code=False, export_translated=False, export_decompiled=True):
         export_func = self.create_function_header() + '\n'

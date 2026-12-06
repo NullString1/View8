@@ -566,6 +566,52 @@ Bytecode (size = 15)
         self.assertIn("function func_closureForLoop_", out)
         self.assertNotIn("mutable {", out)
         self.assertNotIn("mutable [", out)
+
+    def test_idiomatic_readability_passes(self):
+        import shutil
+        import subprocess
+        from view8 import decompile_dump
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node binary available on PATH")
+
+        src = (
+            "function sumForLoop(arr) {\n"
+            "  let s = 0;\n"
+            "  for (let i = 0; i < arr.length; i++) { s += arr[i]; }\n"
+            "  return s;\n"
+            "}\n"
+            "function sumForOf(arr) {\n"
+            "  let s = 0;\n"
+            "  for (const x of arr) { s += x; }\n"
+            "  return s;\n"
+            "}\n"
+            "class Counter {\n"
+            "  constructor(n) { this.n = n; }\n"
+            "  inc() { return ++this.n; }\n"
+            "}\n"
+            "sumForLoop([1, 2]); sumForOf([1, 2]); new Counter(1).inc();\n"
+        )
+        proc = subprocess.run(
+            [node, "--no-lazy", "--print-bytecode", "-e", src],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = decompile_dump(proc.stdout)
+        # Verify idiomatic for-loop, for..of, and ES6 class reconstruction
+        self.assertRegex(out, r"for \(r\d+ = 0; r\d+ < a0\.length; r\d+\+\+\)")
+        self.assertRegex(out, r"for \(r\d+ of a0\)")
+        self.assertIn("class Counter", out)
+        self.assertIn("inc(...args)", out)
+        chk = subprocess.run(
+            [node, "-e", 'const vm = require("vm"); new vm.Script(require("fs").readFileSync(0, "utf8"));'],
+            input=out,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(chk.returncode, 0, f"Decompiled JS failed to parse:\n{chk.stderr}\n{out}")
         # Verify the decompiled JS parses cleanly with V8
         chk = subprocess.run(
             [node, "-e", 'const vm = require("vm"); new vm.Script(require("fs").readFileSync(0, "utf8"));'],

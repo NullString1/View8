@@ -166,7 +166,7 @@ COMPLEX_CASES = [
             return total;
         }""",
         "v8case_for_of([1, 2, 3]);",
-        ["GetIterator", "return"],
+        ["for (", " of ", "return"],
     ),
     (
         "v8case_while_break_continue",
