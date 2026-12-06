@@ -517,6 +517,50 @@ Bytecode (size = 15)
         self.assertIn("catch", out)
         self.assertIn('return "fail"', out)
 
+    def test_for_of_and_optional_chaining_compound_if(self):
+        import shutil
+        import subprocess
+        from view8 import decompile_dump
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node binary available on PATH")
+
+        src = (
+            "function sumIterable(items) {\n"
+            "  let total = 0;\n"
+            "  for (const x of items) {\n"
+            "    if (x < 0) return -1;\n"
+            "    total += x;\n"
+            "  }\n"
+            "  return total;\n"
+            "}\n"
+            "function checkNested(a, b, c) {\n"
+            "  if (a && b?.ended && !c?.errored && c) {\n"
+            "    return 1;\n"
+            "  }\n"
+            "  return 0;\n"
+            "}\n"
+            "sumIterable([1, 2]); checkNested(1, {ended: true}, {});\n"
+        )
+        proc = subprocess.run(
+            [node, "--no-lazy", "--print-bytecode", "-e", src],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        out = decompile_dump(proc.stdout)
+        self.assertIn("function func_sumIterable_", out)
+        self.assertIn("function func_checkNested_", out)
+        # Verify the decompiled JS parses cleanly with V8
+        chk = subprocess.run(
+            [node, "-e", 'const vm = require("vm"); new vm.Script(require("fs").readFileSync(0, "utf8"));'],
+            input=out,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(chk.returncode, 0, f"Decompiled JS failed to parse:\n{chk.stderr}\n{out}")
+
 
 if __name__ == '__main__':
     unittest.main()

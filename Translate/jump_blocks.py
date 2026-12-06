@@ -484,6 +484,82 @@ class JumpBlocks:
                     known_types.append((jmp.start, current_type))
         return known_type_table
 
+    _BLOCK_STMT_MARKERS = ("{", "}", "return ", "return\n", "throw ", "break", "continue", "try\n", "catch", "switch ", "while ", "for ", "if (")
+
+    def _try_fold_inline_diamond(self, inner_if, limit_offset):
+        """Fold a self-contained expression diamond (e.g. optional chaining `?.`,
+        nullish coalescing `??`, or ternary `?:`) inside a compound `if` condition
+        into a JS ternary expression so it doesn't emit block statements inside `if (...)`.
+        """
+        if inner_if.done or not (inner_if.start < inner_if.end < limit_offset):
+            return False
+
+        header = (self.code[inner_if.start].translated or "").strip()
+        if not (header.startswith("if (") and header.endswith(")")):
+            return False
+        cond = header[4:-1]
+
+        else_jump = self.jump_table["Jump"].get(inner_if.end)
+        if else_jump is not None:
+            if else_jump.done or else_jump.start == else_jump.end or else_jump.end >= limit_offset:
+                return False
+            diamond_end = else_jump.end
+        else:
+            diamond_end = inner_if.end
+
+        # Ensure no other active jump starts inside (inner_if.start, diamond_end]
+        for jtype, table in self.jump_table.items():
+            for start, j in table.items():
+                if j.done:
+                    continue
+                if j is inner_if or j is else_jump:
+                    continue
+                if inner_if.start < start <= diamond_end:
+                    return False
+
+        def _collect(start_off, end_off):
+            stmts = []
+            cur = start_off
+            while cur != end_off:
+                cur = self.get_relative_offset(cur, 1)
+                txt = (self.code[cur].translated or "").strip()
+                if not txt:
+                    continue
+                if any(m in txt for m in self._BLOCK_STMT_MARKERS) or txt in ("return", "throw"):
+                    return None
+                stmts.append(txt)
+            return stmts
+
+        then_stmts = _collect(inner_if.start, inner_if.end)
+        if then_stmts is None:
+            return False
+        else_stmts = []
+        if else_jump is not None:
+            else_stmts = _collect(inner_if.end, diamond_end)
+            if else_stmts is None:
+                return False
+
+        def _branch_expr(stmts, default_val):
+            if not stmts:
+                return default_val
+            if len(stmts) == 1 and stmts[0].startswith("ACCU = "):
+                return f"({stmts[0][7:]})"
+            return f"({', '.join(stmts)})"
+
+        then_expr = _branch_expr(then_stmts, "undefined")
+        else_expr = _branch_expr(else_stmts, "undefined") if else_jump is not None else "ACCU"
+
+        self.code[inner_if.start].translated = f"ACCU = (({cond}) ? {then_expr} : {else_expr})"
+        cur = inner_if.start
+        while cur != diamond_end:
+            cur = self.get_relative_offset(cur, 1)
+            self.code[cur].translated = ""
+
+        self.jump_done(inner_if)
+        if else_jump is not None:
+            self.jump_done(else_jump)
+        return True
+
     def handle_if_statement(self, first_if):
         if first_if.type != "If":
             return False
@@ -500,6 +576,34 @@ class JumpBlocks:
         and_or_table = self.get_or_and_table(all_if, last_if)
 
         matched_ifs = [i for i in all_if if i.end in and_or_table]
+        if len(matched_ifs) > 1:
+            matched_set = set(matched_ifs)
+            # Fold inner expression diamonds (?. / ?? / ?:) inside-out before merging
+            unmatched_ifs = sorted(
+                [i for i in all_if if i not in matched_set and first_if.start < i.start < last_if.start],
+                key=lambda x: x.start,
+                reverse=True,
+            )
+            for inner in unmatched_ifs:
+                self._try_fold_inline_diamond(inner, last_if.start)
+
+            # If any unconsumed control-flow jump still sits strictly inside
+            # (first_if.start, last_if.start), don't merge across it.
+            blocker = None
+            for jtype in ("If", "Loop", "Exception", "IntSwitch"):
+                for j in self.jump_table[jtype].values():
+                    if not j.done and j not in matched_set and first_if.start < j.start < last_if.start:
+                        if blocker is None or j.start < blocker:
+                            blocker = j.start
+            if blocker is not None:
+                prefix = [m for m in matched_ifs if m.start < blocker]
+                if prefix and all(and_or_table.get(m.end) == "&&" for m in prefix):
+                    matched_ifs = prefix
+                    last_if = matched_ifs[-1]
+                else:
+                    matched_ifs = [first_if]
+                    last_if = first_if
+
         last_statement = "if"
         for idx, if_jmp in enumerate(matched_ifs):
             if and_or_table[if_jmp.end] == "&&":
@@ -543,10 +647,19 @@ class JumpBlocks:
         # print("Warning unknown jump", jmp.__dict__, "in function", self.function_name)
 
     def remove_if_js_receiver(self):
+        exc_ends = [exc.end for exc in self.jump_table["Exception"].values()]
         for jmp in list(self.jump_table["IfJSReceiver"].values()):
+            # Do not wipe past an enclosing try block's exit jump / catch handler
+            # (V8's for..of iterator cleanup jumps over both ThrowIteratorResultNotAnObject
+            # and the catch handler).
+            stop_at = jmp.end
+            crossing = [e for e in exc_ends if jmp.start < e <= jmp.end]
+            if crossing:
+                stop_at = self.get_relative_offset(min(crossing), -1)
+
             # Clear code within the jump range
             idx = jmp.start
-            while idx != jmp.end:
+            while idx != stop_at:
                 self.code[idx].translated = ""
                 idx = self.get_relative_offset(idx, 1)
 
