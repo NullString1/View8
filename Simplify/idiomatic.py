@@ -1311,6 +1311,93 @@ def _reconstruct_optional_chaining_and_ternary(code):
                     i += 9
                     continue
 
+        # 1b. Single-check optional chaining (`JumpIfUndefinedOrNull`):
+        #     `ACCU = base; rTmp = ACCU; if (ACCU != undefined) { ACCU = rTmp.prop } else { ACCU = undefined }`
+        #     -> `ACCU = base?.prop` (or `base` wrapped in parens if compound).
+        if (
+            visible[i].decompiled.strip().startswith("ACCU = ")
+            and i + 8 < n
+        ):
+            indent = re.match(r"^(\s*)", visible[i].decompiled).group(1)
+            base_expr = visible[i].decompiled.strip()[len("ACCU = "):].strip()
+            m_tmp = re.match(r"^\s*(r\d+)\s*=\s*ACCU$", visible[i + 1].decompiled)
+            if (
+                m_tmp
+                and visible[i + 2].decompiled.strip() in ("if (ACCU != undefined)", f"if ({m_tmp.group(1)} != undefined)")
+                and visible[i + 3].decompiled.strip() == "{"
+                and visible[i + 5].decompiled.strip() == "}"
+                and visible[i + 6].decompiled.strip() == "else"
+                and visible[i + 7].decompiled.strip() == "{"
+                and visible[i + 8].decompiled.strip() == "ACCU = undefined"
+                and i + 9 < n
+                and visible[i + 9].decompiled.strip() == "}"
+            ):
+                r_tmp = m_tmp.group(1)
+                then_s = visible[i + 4].decompiled.strip()
+                if then_s.startswith(f"ACCU = {r_tmp}.") and _is_reg_dead_after(visible, r_tmp, i + 10):
+                    prop = then_s[len(f"ACCU = {r_tmp}."):].strip()
+                    needs_parens = any(op in base_expr for op in (" ? ", " && ", " || ", " ?? ")) and not _is_single_wrapped_parens(base_expr)
+                    opt_base = f"({base_expr})" if needs_parens else base_expr
+                    opt_expr = f"{opt_base}?.{prop}"
+                    for k in range(i + 1, i + 10):
+                        visible[k].visible = False
+                    if i + 10 < n and _is_accu_dead_from(visible, i + 11):
+                        nxt_s = visible[i + 10].decompiled.strip()
+                        m_r = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*ACCU$", nxt_s)
+                        if m_r:
+                            visible[i].decompiled = f"{indent}{m_r.group(1)} = {opt_expr}"
+                            visible[i + 10].visible = False
+                            i += 11
+                            continue
+                        if nxt_s == "return ACCU":
+                            visible[i].decompiled = f"{indent}return {opt_expr}"
+                            visible[i + 10].visible = False
+                            i += 11
+                            continue
+                    visible[i].decompiled = f"{indent}ACCU = {opt_expr}"
+                    # Do NOT advance past `i` so nullish coalescing (`??`) right after can chain onto `ACCU = ...`!
+                    visible = [l for l in code if l.visible and l.decompiled]
+                    n = len(visible)
+                    continue
+
+        # 1c. Nullish coalescing (`JumpIfUndefinedOrNull`):
+        #     `ACCU = lhs; if (ACCU == undefined) { ACCU = rhs }` (no `else`)
+        #     -> `ACCU = (lhs ?? rhs)` (folded into `r = ...` / `return ...` if consumed).
+        if (
+            visible[i].decompiled.strip().startswith("ACCU = ")
+            and i + 4 < n
+            and visible[i + 1].decompiled.strip() == "if (ACCU == undefined)"
+            and visible[i + 2].decompiled.strip() == "{"
+            and visible[i + 3].decompiled.strip().startswith("ACCU = ")
+            and visible[i + 4].decompiled.strip() == "}"
+            and not (i + 5 < n and visible[i + 5].decompiled.strip() == "else")
+        ):
+            indent = re.match(r"^(\s*)", visible[i].decompiled).group(1)
+            lhs_expr = visible[i].decompiled.strip()[len("ACCU = "):].strip()
+            rhs_expr = visible[i + 3].decompiled.strip()[len("ACCU = "):].strip()
+            if "ACCU" not in lhs_expr and "ACCU" not in rhs_expr and len(lhs_expr) + len(rhs_expr) < 120:
+                lhs_wrap = f"({lhs_expr})" if (" && " in lhs_expr or " || " in lhs_expr or " ? " in lhs_expr) and not _is_single_wrapped_parens(lhs_expr) else lhs_expr
+                rhs_wrap = f"({rhs_expr})" if (" && " in rhs_expr or " || " in rhs_expr or " ? " in rhs_expr) and not _is_single_wrapped_parens(rhs_expr) else rhs_expr
+                nc_expr = f"({lhs_wrap} ?? {rhs_wrap})"
+                for k in range(i + 1, i + 5):
+                    visible[k].visible = False
+                if i + 5 < n and _is_accu_dead_from(visible, i + 6):
+                    nxt_s = visible[i + 5].decompiled.strip()
+                    m_r = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*ACCU$", nxt_s)
+                    if m_r:
+                        visible[i].decompiled = f"{indent}{m_r.group(1)} = {nc_expr}"
+                        visible[i + 5].visible = False
+                        i += 6
+                        continue
+                    if nxt_s == "return ACCU":
+                        visible[i].decompiled = f"{indent}return {nc_expr}"
+                        visible[i + 5].visible = False
+                        i += 6
+                        continue
+                visible[i].decompiled = f"{indent}ACCU = {nc_expr}"
+                i += 5
+                continue
+
         # 2. Simple ternary (`if (cond) { ACCU = a } else { ACCU = b }`)
         m_if = re.match(r"^(\s*)if\s*\((.+)\)$", visible[i].decompiled)
         if m_if and i + 7 < n:
@@ -1392,6 +1479,7 @@ def _simplify_negated_comparisons(code):
 _PURE_STAGING_RHS_RE = re.compile(
     r"^(?:"
     r"/(?:\\.|[^/\\])+/[a-z]*|"
+    r"`(?:[^`\\]|\\.)*`|"
     r'"(?:[^"\\]|\\.)*"|'
     r"'(?:[^'\\]|\\.)*'|"
     r"-?\d+(?:\.\d+)?|true|false|null|undefined|"
@@ -1765,6 +1853,8 @@ def _eliminate_dead_stores(code):
                     is_dead = True
                 break
             if _CTRL_BOUNDARY_RE.match(nxt):
+                if reg == "ACCU" and _is_accu_dead_from(visible, j):
+                    is_dead = True
                 break
             m_nxt = _REG_ASSIGN_RE.match(visible[j].decompiled)
             if m_nxt and m_nxt.group(2) == reg:
@@ -1988,9 +2078,14 @@ def _reconstruct_async_await(code):
         visible[k].visible = False
     for k in range(try_close, n - 1):
         visible[k].visible = False
+    # Also hide any dead `rN = rGen` moves right before `return ...` inside the async body
     for k in range(try_idx + 2, try_close):
         if visible[k].decompiled.startswith("\t"):
             visible[k].decompiled = visible[k].decompiled[1:]
+        if gen_regs and k + 1 < try_close and visible[k + 1].decompiled.strip().startswith("return "):
+            m_gm = re.match(r"^\s*(r\d+)\s*=\s*(r\d+)$", visible[k].decompiled)
+            if m_gm and m_gm.group(2) in gen_regs and m_gm.group(1) not in visible[k + 1].decompiled:
+                visible[k].visible = False
 
 
 def _match_generator_resume_switch(visible, sw_idx, r_gen, r_res):
@@ -2363,6 +2458,23 @@ def _lift_rest_and_default_params(code, sfi):
                     for k in range(idx + 1, len(visible)):
                         if visible[k].visible and lhs in visible[k].decompiled:
                             visible[k].decompiled = lhs_re.sub(param, visible[k].decompiled)
+            continue
+
+        # 2b. Inline default parameter expression `(aN == undefined ? def : aN)` on first use
+        #     (e.g. `r4 = ((a1 == undefined ? {} : a1)?.prefix) ?? "item"` -> `a1 = {}` in header + `r4 = a1?.prefix ?? "item"`)
+        m_inl = re.search(r"\(\s*(a\d+)\s*==\s*undefined\s*\?\s*([^?:()]+?)\s*:\s*\1\s*\)", s)
+        if m_inl:
+            param, def_val = m_inl.group(1), m_inl.group(2).strip()
+            if param in valid_params and param not in sfi.default_params and _SIMPLE_DEFAULT_VAL_RE.match(def_val):
+                param_re = re.compile(rf"\b{re.escape(param)}\b")
+                # Safe when `param` is not read before this line and not mutated anywhere
+                used_earlier = any(param_re.search(visible[k].decompiled) for k in range(1, idx))
+                if not used_earlier:
+                    sfi.default_params[param] = def_val
+                    new_line = line.decompiled.replace(m_inl.group(0), param, 1)
+                    # Clean `((a1?.prefix))` -> `a1?.prefix` if wrapping parens are now redundant
+                    new_line = re.sub(rf"\(({re.escape(param)}\?\.[^()]+)\)", r"\1", new_line)
+                    line.decompiled = new_line
 
 
 _STANDALONE_CALL_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.\[\]]*\([^;]*\)$")
@@ -2449,6 +2561,7 @@ def apply_idiomatic_passes(code, sfi=None):
     _simplify_negated_comparisons(code)
     _inline_single_use_staging_regs(code)
     _reconstruct_template_literals(code)
+    _reconstruct_optional_chaining_and_ternary(code)
     _reconstruct_optional_chaining_and_ternary(code)
     _reconstruct_short_circuit_assign(code)
     _eliminate_dead_accu_around_if(code)

@@ -37,25 +37,11 @@ async function summarize(items, opts = {}) {
 }
 ```
 
-### Enhanced View8 Output (29 lines — valid, runnable JS)
+### Enhanced View8 Output (15 lines — valid, runnable JS)
 ```javascript
-async function func_summarize_0x3e14ab438299(a0, a1)
+async function func_summarize_0x1f1f7f178299(a0, a1 = {})
 {
-	ACCU = a1 == undefined ? {} : a1
-	r10 = ACCU
-	if (ACCU != undefined)
-	{
-		ACCU = r10.prefix
-	}
-	else
-	{
-		ACCU = undefined
-	}
-	if (ACCU == undefined)
-	{
-		ACCU = "item"
-	}
-	r4 = ACCU
+	r4 = a1?.prefix ?? "item"
 	r5 = []
 	for (r7 of a0)
 	{
@@ -64,20 +50,19 @@ async function func_summarize_0x3e14ab438299(a0, a1)
 			continue
 		}
 		r8 = await Promise.resolve(r7.name)
-		r19 = `${r4}:${r8}`
-		r5.push(r19)
+		r5.push(`${r4}:${r8}`)
 	}
-	r11 = (r5.length > 0) ? r5.join(", ") : "empty"
-	return r11
+	return (r5.length > 0) ? r5.join(", ") : "empty"
 }
 ```
 
 > **What changed in this single function:**
-> - **110 lines → 29 lines (-74%)** and goes from unparseable pseudocode (`SyntaxError`) to directly executable JS.
-> - Recovers real function name (`func_summarize_...`) and `async function` header.
+> - **110 lines → 15 lines (-86%)** and goes from unparseable pseudocode (`SyntaxError`) to directly executable JS, statement-for-statement identical to the original source.
+> - Recovers real function name (`func_summarize_...`), `async function` header, and default parameter `a1 = {}`.
+> - Reconstructs optional chaining + nullish coalescing (`r4 = a1?.prefix ?? "item"`).
 > - Strips V8's `_AsyncFunctionEnter` outer `try`/`catch` wrapper and `_GeneratorGetResumeMode` guards into `r8 = await Promise.resolve(r7.name)`.
 > - Collapses 45 lines of `GetIterator` + `while (true)` + broken `try { ... catch {} }` epilogue into `for (r7 of a0)`.
-> - Reconstructs the ES6 template literal `` `${r4}:${r8}` `` and ternary `(r5.length > 0) ? r5.join(", ") : "empty"`.
+> - Reconstructs the ES6 template literal `r5.push(\`${r4}:${r8}\`)` and ternary `return (r5.length > 0) ? r5.join(", ") : "empty"`.
 > - Fixes operator precedence (`!r18 === 0`, `!ACCU == undefined`) and dot property notation (`r7.name`, `r5.push`, `r5.join`).
 
 <details>
@@ -235,7 +220,7 @@ function func_unknown(a0, a1)
 ### 4. Idiomatic JavaScript Reconstruction (`Simplify/idiomatic.py`)
 - Reconstructs clean `for (const x of iter)` loops (including early-return `switch (r_mode)` iterator cleanup patterns), `for (k in obj)` loops, C-style `for (r = 0; r < len; r++)` loops, `while (cond)` and `do { ... } while (cond)` loops, `else if` chains, and array destructuring (`;[a, b = ""] = iter`).
 - Reconstructs `async`/`await` (stripping V8's `_AsyncFunctionEnter` outer `try`/`catch` wrapper and per-`await` resume-mode guards), `function*` / `yield` (collapsing `_CreateJSGeneratorObject` / `_CreateIterResultObject` resume switches), ES6 `class` expressions from `DefineClass(ClassBoilerplate, ...)`, ES6 template literals (`` `...${x}...` ``), and `...rest` / default parameters in function signatures.
-- Reconstructs optional chaining (`x?.prop`), ternary expressions (`cond ? a : b`), chained short-circuit value assignments (`a || b || c`, `a && b`), compound assignments (`r++`, `r--`, `r += x`), fluent call chains (`r3.push(a0.slice(r1))`), and inline object/array literal hydration.
+- Reconstructs optional chaining (`x?.prop`), nullish coalescing (`a ?? b`), ternary expressions (`cond ? a : b`), chained short-circuit value assignments (`a || b || c`, `a && b`), compound assignments (`r++`, `r--`, `r += x`), fluent call chains (`r3.push(a0.slice(r1))`), and inline object/array literal hydration.
 - Formats chained property accesses with dot notation (`process.argv[2]`, `a0.hunks[r2].oldLines`, `Object.prototype.hasOwnProperty.call`), simplifies negated equalities (`!(a === b)` → `a !== b`), strips redundant outer parentheses and dead `Scope[N]` saves, inlines multi-arg staging registers and read-only parameter aliases, eliminates dead `ACCU` / dead stores, and strips implicit void `return undefined`.
 
 ### 5. Nested & Standalone Runnable Output (`--nested`, `--runnable`, `decompile_dump`)
