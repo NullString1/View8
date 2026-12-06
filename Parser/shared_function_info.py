@@ -140,12 +140,14 @@ class SharedFunctionInfo:
                 kind = "GeneratorFunction"
             elif has_async:
                 kind = "AsyncFunction"
-        if kind == "AsyncFunction":
-            return f"async function {self.name}({parameters})"
-        if kind == "GeneratorFunction":
-            return f"function* {self.name}({parameters})"
-        if kind == "AsyncGeneratorFunction":
+        is_async = bool(kind and "Async" in kind)
+        is_gen = bool(kind and "Generator" in kind)
+        if is_async and is_gen:
             return f"async function* {self.name}({parameters})"
+        if is_async:
+            return f"async function {self.name}({parameters})"
+        if is_gen:
+            return f"function* {self.name}({parameters})"
         return f"function {self.name}({parameters})"
 
     def translate_bytecode(self):
