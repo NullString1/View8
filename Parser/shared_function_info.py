@@ -93,6 +93,8 @@ class SharedFunctionInfo:
         self.kind = None
         self.visible = True
         self.metadata = None
+        self.rest_param = None
+        self.default_params = {}
 
     def is_fully_parsed(self):
         return all(
@@ -103,14 +105,39 @@ class SharedFunctionInfo:
         )
 
     def create_function_header(self):
-        parameters = ', '.join([f'a{i}' for i in range(int(self.argument_count) - 1)])
+        defaults = getattr(self, "default_params", None) or {}
+        param_list = []
+        for i in range(int(self.argument_count) - 1):
+            pname = f"a{i}"
+            if pname in defaults:
+                param_list.append(f"{pname} = {defaults[pname]}")
+            else:
+                param_list.append(pname)
+        rest_param = getattr(self, "rest_param", None)
+        if rest_param:
+            param_list.append(f"...{rest_param}")
+        parameters = ', '.join(param_list)
         kind = self.kind
         if kind is None and self.code:
-            has_await = any(
-                line.visible and line.decompiled and re.search(r"\bawait\b", line.decompiled)
+            has_async_gen = any(
+                "_CreateJSAsyncGeneratorObject" in (line.v8_instruction or "")
                 for line in self.code
             )
-            if has_await:
+            has_gen = any(
+                "_CreateJSGeneratorObject" in (line.v8_instruction or "")
+                or (line.visible and line.decompiled and re.search(r"\byield\b", line.decompiled))
+                for line in self.code
+            )
+            has_async = any(
+                "_AsyncFunctionEnter" in (line.v8_instruction or "")
+                or (line.visible and line.decompiled and re.search(r"\bawait\b", line.decompiled))
+                for line in self.code
+            )
+            if has_async_gen or (has_gen and has_async):
+                kind = "AsyncGeneratorFunction"
+            elif has_gen:
+                kind = "GeneratorFunction"
+            elif has_async:
                 kind = "AsyncFunction"
         if kind == "AsyncFunction":
             return f"async function {self.name}({parameters})"
@@ -315,7 +342,7 @@ class SharedFunctionInfo:
         self.fill_global_variables(global_vars)
         self.replace_const_pool(global_vars)
         self.clean_decompiled_code()
-        apply_idiomatic_passes(self.code)
+        apply_idiomatic_passes(self.code, sfi=self)
 
     def export(self, export_v8code=False, export_translated=False, export_decompiled=True):
         export_func = self.create_function_header() + '\n'
@@ -463,8 +490,10 @@ def export_nested_functions(
                 for nm in iterable:
                     if isinstance(nm, str) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", nm):
                         scope_vars.add(f"_{nm}" if nm in _JS_RESERVED_WORDS else nm)
-            # Exclude parameter names `a0..aK`
+            # Exclude parameter names `a0..aK` and any lifted `...rest` parameter
             param_names = {f"a{i}" for i in range(max(0, (sfi.argument_count or 1) - 1))}
+            if getattr(sfi, "rest_param", None):
+                param_names.add(sfi.rest_param)
             all_locals = sorted((set(own_regs) | scope_vars) - param_names)
             if all_locals:
                 local_header_lines.append(f"{indent_prefix}\tvar {', '.join(all_locals)};")

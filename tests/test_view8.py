@@ -562,7 +562,7 @@ Bytecode (size = 15)
         out = decompile_dump(proc.stdout)
         self.assertIn("function func_sumIterable_", out)
         self.assertIn("function func_checkNested_", out)
-        self.assertIn("function func_asyncGen_", out)
+        self.assertIn("function* func_asyncGen_", out)
         self.assertIn("function func_closureForLoop_", out)
         self.assertNotIn("mutable {", out)
         self.assertNotIn("mutable [", out)
@@ -658,6 +658,61 @@ Bytecode (size = 15)
         )
         res = subprocess.run([node], input=driver, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"Runnable JS execution failed:\n{res.stderr}\n{runnable_js[:1200]}")
+
+    def test_async_await_generator_yield_templates_and_params_execution(self):
+        import re
+        import shutil
+        import subprocess
+        from view8 import decompile_dump
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node binary available on PATH")
+
+        src = (
+            "async function fetchTwice(url, opts = {}) {\n"
+            "  const a = await Promise.resolve(url);\n"
+            "  const b = await Promise.resolve(a + (opts.suffix || '!'));\n"
+            "  return `res:${a}:${b}`;\n"
+            "}\n"
+            "function* genRange(start, end, ...extra) {\n"
+            "  for (let i = start; i < end; i++) {\n"
+            "    yield i * 2;\n"
+            "  }\n"
+            "  return extra.length;\n"
+            "}\n"
+            "fetchTwice('hi', { suffix: '?' }); [...genRange(1, 4, 'a', 'b')];\n"
+        )
+        proc = subprocess.run(
+            [node, "--no-lazy", "--print-bytecode", "-e", src],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        runnable_js = decompile_dump(proc.stdout, runnable=True)
+        m_async = re.search(r"async function\s+(func_fetchTwice_0x[0-9a-f]+)\(", runnable_js)
+        m_gen = re.search(r"function\*\s+(func_genRange_0x[0-9a-f]+)\(", runnable_js)
+        self.assertIsNotNone(m_async, runnable_js)
+        self.assertIsNotNone(m_gen, runnable_js)
+        self.assertIn("await ", runnable_js)
+        self.assertIn("yield ", runnable_js)
+        self.assertIn("`res:${", runnable_js)
+        self.assertIn("...", runnable_js)
+
+        driver = (
+            runnable_js
+            + "\n(async () => {\n"
+            + f"  const r1 = await {m_async.group(1)}('ok', {{ suffix: '?' }});\n"
+            + f"  const r2 = await {m_async.group(1)}('ok');\n"
+            + "  if (r1 !== 'res:ok:ok?' || r2 !== 'res:ok:ok!') throw new Error('async mismatch: ' + r1 + ' / ' + r2);\n"
+            + f"  const g = {m_gen.group(1)}(1, 4, 'a', 'b');\n"
+            + "  const vals = [];\n"
+            + "  while (true) { const n = g.next(); if (n.done) { vals.push(n.value); break; } vals.push(n.value); }\n"
+            + "  if (JSON.stringify(vals) !== '[2,4,6,2]') throw new Error('gen mismatch: ' + JSON.stringify(vals));\n"
+            + "})().catch(e => { console.error(e); process.exit(1); });\n"
+        )
+        res = subprocess.run([node], input=driver, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"ES6+ execution failed:\n{res.stderr}")
 
 
 if __name__ == '__main__':

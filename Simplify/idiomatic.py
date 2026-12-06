@@ -14,6 +14,7 @@ These passes run at the end of ``SharedFunctionInfo.decompile()`` after
    redundant double parentheses in ``if ((expr))``.
 """
 
+import json
 import re
 
 _GET_ITER_RE = re.compile(r"^(\s*)(r\d+)\s*=\s*GetIterator\((.+)\)$")
@@ -1639,7 +1640,484 @@ def _reconstruct_define_class(code):
         )
 
 
-def apply_idiomatic_passes(code):
+def _reconstruct_async_await(code):
+    """Strip V8's `_AsyncFunctionEnter` / `_GeneratorGetResumeMode` / implicit
+    outer `try { ... } catch {}` boilerplate from `async` functions.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    n = len(visible)
+    if n < 5:
+        return
+
+    # 1. Collapse per-`await` resume-mode throw guards:
+    #    `rRes = await expr`
+    #    `rMode = _GeneratorGetResumeMode(rGen)`
+    #    `if (rMode !== 0) { throw rRes }`  (or `if (!(rMode === 0)) { throw rRes }`)
+    #    `rDest = rRes`  (optional)
+    gen_regs = set()
+    i = 0
+    while i < n:
+        m_aw = re.match(r"^(\s*)(r\d+)\s*=\s*await\s+(.+)$", visible[i].decompiled)
+        if not m_aw or i + 5 >= n:
+            i += 1
+            continue
+        indent, r_res, aw_expr = m_aw.groups()
+        m_gm = re.match(r"^\s*(r\d+)\s*=\s*_GeneratorGetResumeMode\((r\d+)\)$", visible[i + 1].decompiled)
+        if not m_gm:
+            i += 1
+            continue
+        r_mode, r_gen = m_gm.groups()
+        if_pos = i + 2
+        if if_pos < n and visible[if_pos].decompiled.strip() in (f"ACCU = ({r_mode} === 0)", f"ACCU = {r_mode}"):
+            if_pos += 1
+        if if_pos + 3 >= n:
+            i += 1
+            continue
+        if_s = visible[if_pos].decompiled.strip()
+        if (
+            if_s in (f"if ({r_mode} !== 0)", f"if (!({r_mode} === 0))", f"if (({r_mode} !== 0))")
+            and visible[if_pos + 1].decompiled.strip() == "{"
+            and visible[if_pos + 2].decompiled.strip() == f"throw {r_res}"
+            and visible[if_pos + 3].decompiled.strip() == "}"
+        ):
+            gen_regs.add(r_gen)
+            after_guard = if_pos + 4
+            for k in range(i + 1, after_guard):
+                visible[k].visible = False
+            # Fold immediate `rDest = rRes` if `rRes` is dead after
+            if after_guard < n:
+                m_mv = re.match(rf"^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*{re.escape(r_res)}$", visible[after_guard].decompiled)
+                if m_mv and _is_reg_dead_after(visible, r_res, after_guard + 1):
+                    visible[i].decompiled = f"{indent}{m_mv.group(1)} = await {aw_expr}"
+                    visible[after_guard].visible = False
+                    i = after_guard + 1
+                    continue
+            # If `rRes` is dead after, emit bare `await expr`
+            if _is_reg_dead_after(visible, r_res, after_guard):
+                visible[i].decompiled = f"{indent}await {aw_expr}"
+            i = after_guard
+            continue
+        i += 1
+
+    # 2. Unwrap V8's implicit outer async `try { ... } catch {} rN = ACCU; return rN`
+    visible = [l for l in code if l.visible and l.decompiled]
+    n = len(visible)
+    if n < 6 or visible[0].decompiled.strip() != "{":
+        return
+    has_async_enter = any("_AsyncFunctionEnter" in (l.v8_instruction or "") for l in code)
+    if not (has_async_enter or gen_regs):
+        return
+
+    try_idx = None
+    for k in range(1, min(8, n)):
+        s = visible[k].decompiled.strip()
+        if s == "try":
+            try_idx = k
+            break
+        if not (
+            re.match(r"^r\d+\s*=\s*(?:_closure|this|ACCU|Scope\[\d+\])$", s)
+            or s.startswith("ACCU = _AsyncFunctionEnter")
+        ):
+            break
+
+    if try_idx is None or try_idx + 2 >= n or visible[try_idx + 1].decompiled.strip() != "{":
+        return
+    try_close = _find_matching_brace(visible, try_idx + 1)
+    if try_close is None or try_close + 1 >= n:
+        return
+    # Verify everything after `try_close` is just V8's async reject epilogue + `}`
+    ep_lines = [visible[k].decompiled.strip() for k in range(try_close + 1, n - 1)]
+    if not ep_lines or not ep_lines[0].startswith("catch"):
+        return
+    # Check that epilogue has only `catch {}` / `rN = ACCU` / `ACCU = undefined` / `rN = rGen` / `return ...`
+    ep_ok = all(
+        s == "catch {}"
+        or s == "ACCU = undefined"
+        or re.match(r"^r\d+\s*=\s*(?:ACCU|r\d+)$", s)
+        or re.match(r"^return\s+(?:r\d+|ACCU)$", s)
+        for s in ep_lines
+    )
+    if not ep_ok:
+        return
+
+    # Hide prologue, outer try/catch/epilogue, and dedent body by 1 tab
+    for k in range(1, try_idx + 2):
+        visible[k].visible = False
+    for k in range(try_close, n - 1):
+        visible[k].visible = False
+    for k in range(try_idx + 2, try_close):
+        if visible[k].decompiled.startswith("\t"):
+            visible[k].decompiled = visible[k].decompiled[1:]
+
+
+def _match_generator_resume_switch(visible, sw_idx, r_gen, r_res):
+    """Match V8's generator resume switch:
+        switch (_GeneratorGetResumeMode(rGen))
+        {
+            default: { throw rRes }
+            case (1): { return rRes }
+            case (0): {}
+            ...hoisted...
+        }
+    Returns `(hoist_start, sw_close)` or `(None, None)`.
+    """
+    n = len(visible)
+    if sw_idx + 10 >= n:
+        return None, None
+    if visible[sw_idx].decompiled.strip() != f"switch (_GeneratorGetResumeMode({r_gen}))":
+        return None, None
+    if visible[sw_idx + 1].decompiled.strip() != "{":
+        return None, None
+    sw_close = _find_matching_brace(visible, sw_idx + 1)
+    if sw_close is None or sw_close < sw_idx + 10:
+        return None, None
+
+    pos = sw_idx + 2
+    def _consume(expected_s):
+        nonlocal pos
+        if pos < sw_close and visible[pos].decompiled.strip() == expected_s:
+            pos += 1
+            return True
+        return False
+
+    if not (_consume("default:") and _consume("{")):
+        return None, None
+    _consume(f"ACCU = {r_res}")
+    if not (_consume(f"throw {r_res}") and _consume("}")):
+        return None, None
+    if not (_consume("case (1):") and _consume("{")):
+        return None, None
+    _consume(f"ACCU = {r_res}")
+    if not (_consume(f"return {r_res}") and _consume("}")):
+        return None, None
+    if not (_consume("case (0):") and _consume("{}")):
+        return None, None
+    return pos, sw_close
+
+
+def _reconstruct_generator_yield(code):
+    """Collapse V8's `_CreateJSGeneratorObject`, `_CreateIterResultObject`, and
+    `switch (_GeneratorGetResumeMode(...))` boilerplate into clean `yield` expressions.
+    """
+    visible = [l for l in code if l.visible and l.decompiled]
+    n = len(visible)
+    if n < 10:
+        return
+
+    # Find generator object register `rGen = _CreateJSGeneratorObject(_closure, this)`
+    gen_idx = None
+    r_gen = None
+    for idx in range(1, min(10, n)):
+        m = re.match(r"^\s*(r\d+)\s*=\s*_CreateJSGeneratorObject\(", visible[idx].decompiled)
+        if m:
+            gen_idx = idx
+            r_gen = m.group(1)
+            break
+    if gen_idx is None:
+        return
+
+    # 1. Strip initial suspend switch right after `_CreateJSGeneratorObject`
+    sw_idx = None
+    r_res_init = None
+    for k in range(gen_idx + 1, min(gen_idx + 8, n)):
+        s = visible[k].decompiled.strip()
+        m_mv = re.match(rf"^(r\d+)\s*=\s*{re.escape(r_gen)}$", s)
+        if m_mv:
+            r_res_init = m_mv.group(1)
+            continue
+        if s == f"switch (_GeneratorGetResumeMode({r_gen}))":
+            sw_idx = k
+            break
+    if sw_idx is not None and r_res_init is not None:
+        hoist_start, sw_close = _match_generator_resume_switch(visible, sw_idx, r_gen, r_res_init)
+        if hoist_start is not None:
+            visible[gen_idx].visible = False
+            for k in range(gen_idx + 1, sw_idx):
+                if visible[k].decompiled.strip() == f"{r_res_init} = {r_gen}":
+                    visible[k].visible = False
+            for k in range(sw_idx, hoist_start):
+                visible[k].visible = False
+            visible[sw_close].visible = False
+            for k in range(hoist_start, sw_close):
+                if visible[k].decompiled.startswith("\t"):
+                    visible[k].decompiled = visible[k].decompiled[1:]
+
+    # 2. Collapse each `rRes = _CreateIterResultObject(val, false)` + resume switch into `yield val`
+    visible = [l for l in code if l.visible and l.decompiled]
+    n = len(visible)
+    i = 0
+    while i < n:
+        m_y = re.match(r"^(\s*)(r\d+)\s*=\s*_CreateIterResultObject\((.+),\s*false\)$", visible[i].decompiled)
+        if not m_y:
+            i += 1
+            continue
+        indent, r_res, val_expr = m_y.groups()
+        val_expr = val_expr.strip()
+        sw_pos = i + 1
+        if sw_pos < n and visible[sw_pos].decompiled.strip() == f"ACCU = _GeneratorGetResumeMode({r_gen})":
+            sw_pos += 1
+        if sw_pos >= n:
+            i += 1
+            continue
+        hoist_start, sw_close = _match_generator_resume_switch(visible, sw_pos, r_gen, r_res)
+        if hoist_start is None:
+            i += 1
+            continue
+
+        # Inline preceding `rVal = expr` if `val_expr` is `r_res` (e.g. `r6 = (r5 * 2); r6 = _CreateIterResultObject(r6, false)`)
+        if i > 0 and visible[i - 1].visible and val_expr == r_res:
+            m_prev = re.match(rf"^\s*{re.escape(r_res)}\s*=\s*(.+)$", visible[i - 1].decompiled)
+            if m_prev:
+                val_expr = m_prev.group(1).strip()
+                visible[i - 1].visible = False
+
+        # Hide ACCU + switch boilerplate and dedent hoisted lines
+        for k in range(i + 1, hoist_start):
+            visible[k].visible = False
+        visible[sw_close].visible = False
+        for k in range(hoist_start, sw_close):
+            if visible[k].decompiled.startswith("\t"):
+                visible[k].decompiled = visible[k].decompiled[1:]
+
+        # Check if `r_res` is used after the yield
+        r_res_re = re.compile(rf"\b{re.escape(r_res)}\b")
+        used_after = any(
+            visible[k].visible and r_res_re.search(visible[k].decompiled)
+            for k in range(hoist_start, n)
+        )
+        if used_after:
+            visible[i].decompiled = f"{indent}{r_res} = yield {val_expr}"
+        else:
+            visible[i].decompiled = f"{indent}yield {val_expr}"
+        i = hoist_start
+
+
+    # 3. Clean `ACCU = rX; rX = (ACCU + 1)` left behind after hoisting out of resume switch
+    visible = [l for l in code if l.visible and l.decompiled]
+    for k in range(len(visible) - 1):
+        m_a = re.match(r"^\s*ACCU\s*=\s*(r\d+)$", visible[k].decompiled)
+        if m_a:
+            rg = m_a.group(1)
+            nxt = visible[k + 1].decompiled
+            if re.match(rf"^\s*{re.escape(rg)}\s*=\s*\(ACCU\s*([+-])\s*1\)$", nxt):
+                visible[k + 1].decompiled = nxt.replace("(ACCU ", f"({rg} ", 1)
+                visible[k].visible = False
+
+
+def _escape_template_chunk(raw_json_str):
+    """Unescape a double-quoted JS string literal and escape it for a template literal."""
+    try:
+        s = json.loads(raw_json_str)
+    except ValueError:
+        return None
+    s = (
+        s.replace("\\", "\\\\")
+        .replace("`", "\\`")
+        .replace("${", "\\${")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
+    return s
+
+
+def _parse_template_atom(expr):
+    """Parse a template piece: either a double-quoted literal or `String(inner)`."""
+    expr = expr.strip()
+    if expr.startswith('"') and expr.endswith('"') and len(expr) >= 2:
+        chunk = _escape_template_chunk(expr)
+        if chunk is not None:
+            return ("lit", chunk)
+    if expr.startswith("String(") and expr.endswith(")") and _has_balanced_parens(expr[7:-1]):
+        return ("expr", expr[7:-1].strip())
+    return None
+
+
+def _split_top_level_plus(expr):
+    """Split `(a + b)` on a single top-level `+` outside quotes and parens."""
+    expr = expr.strip()
+    if not (expr.startswith("(") and expr.endswith(")")):
+        return None
+    inner = expr[1:-1]
+    depth = 0
+    in_quote = None
+    plus_pos = None
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if in_quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", "`"):
+            in_quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif ch == "+" and depth == 0:
+            if plus_pos is not None:
+                return None
+            plus_pos = i
+        i += 1
+    if plus_pos is None or depth != 0:
+        return None
+    return inner[:plus_pos].strip(), inner[plus_pos + 1:].strip()
+
+
+def _reconstruct_template_literals(code):
+    """Collapse V8 template literal `String(...)` + `+`/`+=` chains into `` `...${x}...` ``."""
+    visible = [l for l in code if l.visible and l.decompiled]
+    i = 0
+    n = len(visible)
+    while i < n:
+        m = re.match(r"^(\s*)(r\d+)\s*=\s*(.+)$", visible[i].decompiled)
+        if not m:
+            i += 1
+            continue
+        indent, cur_reg, rhs = m.groups()
+        pair = _split_top_level_plus(rhs)
+        if not pair:
+            i += 1
+            continue
+        a1 = _parse_template_atom(pair[0])
+        a2 = _parse_template_atom(pair[1])
+        if not (a1 and a2):
+            i += 1
+            continue
+        pieces = [a1, a2]
+        # Must contain at least one `String(...)` interpolation (V8's template-literal fingerprint)
+        has_interp = any(kind == "expr" for kind, _ in pieces)
+
+        j = i + 1
+        final_lhs = cur_reg
+        is_return = False
+        while j < n:
+            nxt_s = visible[j].decompiled.strip()
+            # `cur_reg += atom`
+            if nxt_s.startswith(f"{cur_reg} += "):
+                atom = _parse_template_atom(nxt_s[len(f"{cur_reg} += "):])
+                if atom:
+                    pieces.append(atom)
+                    has_interp = has_interp or atom[0] == "expr"
+                    j += 1
+                    continue
+            # `next_reg = (cur_reg + atom)` when `cur_reg` is dead after
+            m_next = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(.+)$", nxt_s)
+            if m_next:
+                n_lhs, n_rhs = m_next.groups()
+                np = _split_top_level_plus(n_rhs)
+                if np and np[0] == cur_reg:
+                    atom = _parse_template_atom(np[1])
+                    if atom and (n_lhs == cur_reg or _is_reg_dead_after(visible, cur_reg, j + 1)):
+                        pieces.append(atom)
+                        has_interp = has_interp or atom[0] == "expr"
+                        cur_reg = n_lhs
+                        final_lhs = n_lhs
+                        j += 1
+                        continue
+            # `return (cur_reg + atom)` when `cur_reg` is dead after
+            if nxt_s.startswith("return "):
+                np = _split_top_level_plus(nxt_s[len("return "):])
+                if np and np[0] == cur_reg:
+                    atom = _parse_template_atom(np[1])
+                    if atom:
+                        pieces.append(atom)
+                        has_interp = has_interp or atom[0] == "expr"
+                        is_return = True
+                        j += 1
+                        break
+            break
+
+        if not has_interp or not any(kind == "lit" for kind, _ in pieces):
+            i += 1
+            continue
+
+        tpl_body = "".join(val if kind == "lit" else f"${{{val}}}" for kind, val in pieces)
+        tpl = f"`{tpl_body}`"
+        for k in range(i + 1, j):
+            visible[k].visible = False
+        if is_return:
+            visible[i].decompiled = f"{indent}return {tpl}"
+        else:
+            visible[i].decompiled = f"{indent}{final_lhs} = {tpl}"
+        i = j
+
+
+_SIMPLE_DEFAULT_VAL_RE = re.compile(
+    r"^(?:\{\}|\[\]|true|false|null|-?\d+(?:\.\d+)?|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*')$"
+)
+
+
+def _lift_rest_and_default_params(code, sfi):
+    """Lift top-of-function `CreateRestParameter` (`rK = [...arguments]`) into
+    `...rK` in the function header, and simple default parameter guards
+    (`rK = (aN == undefined ? defVal : aN)`) into `aN = defVal`.
+    """
+    if sfi is None:
+        return
+    visible = [l for l in code if l.visible and l.decompiled]
+    if len(visible) < 3 or visible[0].decompiled.strip() != "{":
+        return
+
+    param_count = max(0, int(getattr(sfi, "argument_count", 1) or 1) - 1)
+    valid_params = {f"a{idx}" for idx in range(param_count)}
+
+    for idx in range(1, min(10, len(visible))):
+        line = visible[idx]
+        s = line.decompiled.strip()
+        if _CTRL_BOUNDARY_RE.match(s):
+            break
+
+        # 1. Rest parameter: `rK = [...arguments]`
+        m_rest = re.match(r"^(r\d+)\s*=\s*\[\.\.\.arguments\]$", s)
+        if m_rest and getattr(sfi, "rest_param", None) is None:
+            r_rest = m_rest.group(1)
+            sfi.rest_param = r_rest
+            line.visible = False
+            # Also fold immediate `r2 = r_rest` if `r_rest` is otherwise unused
+            if idx + 1 < len(visible):
+                m_cp = re.match(rf"^(r\d+)\s*=\s*{re.escape(r_rest)}$", visible[idx + 1].decompiled.strip())
+                if m_cp and _is_reg_dead_after(visible, r_rest, idx + 2):
+                    sfi.rest_param = m_cp.group(1)
+                    visible[idx + 1].visible = False
+            continue
+
+        # 2. Default parameter: `aN = (aN == undefined ? def : aN)` or `rK = (aN == undefined ? def : aN)`
+        m_def = re.match(r"^(a\d+|r\d+)\s*=\s*\((a\d+)\s*==\s*undefined\s*\?\s*(.+?)\s*:\s*\2\)$", s)
+        if m_def:
+            lhs, param, def_val = m_def.groups()
+            def_val = def_val.strip()
+            if param not in valid_params or param in sfi.default_params or not _SIMPLE_DEFAULT_VAL_RE.match(def_val):
+                continue
+            if lhs == param:
+                sfi.default_params[param] = def_val
+                line.visible = False
+            else:
+                # Only lift `rK = (aN == undefined ? def : aN)` when `aN` is not used anywhere else
+                # and `rK` is not reassigned elsewhere.
+                param_re = re.compile(rf"\b{re.escape(param)}\b")
+                reg_write_re = re.compile(
+                    rf"(?:^|\W)(?:{re.escape(lhs)}\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)|(?:\+\+|--)\s*{re.escape(lhs)}\b)"
+                )
+                if not any(param_re.search(visible[k].decompiled) for k in range(1, len(visible)) if k != idx) and not any(
+                    reg_write_re.search(visible[k].decompiled) for k in range(1, len(visible)) if k != idx
+                ):
+                    sfi.default_params[param] = def_val
+                    line.visible = False
+                    lhs_re = re.compile(rf"\b{re.escape(lhs)}\b")
+                    for k in range(idx + 1, len(visible)):
+                        if visible[k].visible and lhs in visible[k].decompiled:
+                            visible[k].decompiled = lhs_re.sub(param, visible[k].decompiled)
+
+
+def apply_idiomatic_passes(code, sfi=None):
     """Run all semantics-preserving readability passes on a function's CodeLine list."""
     if not code:
         return
@@ -1647,6 +2125,8 @@ def apply_idiomatic_passes(code):
     _reconstruct_for_of_loops(code)
     _reconstruct_array_destructuring(code)
     _reconstruct_for_in_loops(code)
+    _reconstruct_async_await(code)
+    _reconstruct_generator_yield(code)
     _reconstruct_for_loops(code)
     _reconstruct_while_loops(code)
     _reconstruct_define_class(code)
@@ -1656,7 +2136,9 @@ def apply_idiomatic_passes(code):
     _eliminate_dead_accu_around_if(code)
     _simplify_compound_assignments(code)
     _simplify_negated_comparisons(code)
+    _reconstruct_template_literals(code)
     _eliminate_param_aliases(code)
     _inline_single_use_staging_regs(code)
     _eliminate_dead_stores(code)
+    _lift_rest_and_default_params(code, sfi)
     _strip_trailing_return_undefined(code)
