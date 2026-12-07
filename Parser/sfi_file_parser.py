@@ -19,7 +19,7 @@ import os
 
 def get_next_line(source: str):
     if not source or "\n" in source or (not os.path.isfile(source) and ("[" in source or "@" in source or ":" in source)):
-        for line in source.splitlines():
+        for line in source.split("\n"):
             line = line.strip()
             if not line:
                 continue
@@ -390,12 +390,13 @@ def parse_shared_function_info(lines, name: str = "", declarer=None) -> str:
 
 
 _RE_ADDR_SUFFIX = re.compile(r"_(0x[0-9a-fA-F]+)$")
-_PAR_PARSE_CHUNKS: List[tuple] = []
+_PAR_RAW_TEXT: str = ""
+_PAR_PARSE_RANGES: List[tuple] = []
 
 
 def _parse_chunk_worker(chunk_idx: int) -> Dict[str, SharedFunctionInfo]:
-    chunk_text, is_first = _PAR_PARSE_CHUNKS[chunk_idx]
-    return _parse_single(chunk_text, first_sfi=is_first, reconcile=False)
+    start, end, is_first = _PAR_PARSE_RANGES[chunk_idx]
+    return _parse_single(_PAR_RAW_TEXT[start:end], first_sfi=is_first, reconcile=False)
 
 
 def _reconcile_function_refs(funcs: Dict[str, SharedFunctionInfo]) -> None:
@@ -449,14 +450,15 @@ def _parse_single(source: str, first_sfi: bool = True, reconcile: bool = True) -
 
 
 def parse_file(file: str = "test.txt", jobs: Optional[int] = None) -> Dict[str, SharedFunctionInfo]:
-    global all_functions, _PAR_PARSE_CHUNKS
+    global all_functions, _PAR_RAW_TEXT, _PAR_PARSE_RANGES
     import sys
 
     if jobs is None or jobs == 0:
         jobs = min(os.cpu_count() or 1, 12)
 
     # Parallelize large flat multi-SFI `Start SharedFunctionInfo` dumps via fork
-    # on POSIX platforms so 100+ MB dumps parse across all CPU cores.
+    # on POSIX platforms using zero-copy byte-offset slices so 100+ MB dumps
+    # parse across all CPU cores without duplicating strings before fork.
     if (
         jobs > 1
         and sys.platform != "win32"
@@ -468,44 +470,38 @@ def parse_file(file: str = "test.txt", jobs: Optional[int] = None) -> Dict[str, 
         with open(file, encoding="utf-8", errors="ignore") as f:
             raw_text = f.read()
         marker = "\nStart SharedFunctionInfo\n"
-        # Find top-level block starts (skip nested ones inside constant pools by
-        # checking preceding `End SharedFunctionInfo` or start of file).
-        parts = raw_text.split(marker)
-        if len(parts) >= 200:
-            blocks = [parts[0]] + ["Start SharedFunctionInfo\n" + p for p in parts[1:]]
-            # Group blocks into `jobs` balanced byte-size chunks
-            total_bytes = sum(len(b) for b in blocks)
-            target = max(1, total_bytes // jobs)
-            chunks = []
-            cur = []
-            cur_bytes = 0
-            is_first_chunk = True
-            for b in blocks:
-                cur.append(b)
-                cur_bytes += len(b)
-                if cur_bytes >= target and len(chunks) < jobs - 1:
-                    chunks.append(("\n".join(cur), is_first_chunk))
-                    is_first_chunk = False
-                    cur = []
-                    cur_bytes = 0
-            if cur:
-                chunks.append(("\n".join(cur), is_first_chunk))
+        text_len = len(raw_text)
+        # Pick `jobs` split offsets aligned on `marker` boundaries (O(jobs) finds,
+        # zero string copying before fork).
+        target = text_len // jobs
+        ranges = []
+        pos = 0
+        for i in range(jobs - 1):
+            cut = raw_text.find(marker, max(pos + 1, (i + 1) * target))
+            if cut == -1:
+                break
+            ranges.append((pos, cut + 1, pos == 0))
+            pos = cut + 1
+        if pos < text_len:
+            ranges.append((pos, text_len, pos == 0))
 
-            if len(chunks) > 1:
-                import multiprocessing
-                _PAR_PARSE_CHUNKS = chunks
-                try:
-                    ctx = multiprocessing.get_context("fork")
-                    with ctx.Pool(processes=len(chunks)) as pool:
-                        results = pool.map(_parse_chunk_worker, range(len(chunks)))
-                finally:
-                    _PAR_PARSE_CHUNKS = []
-                merged: Dict[str, SharedFunctionInfo] = {}
-                for part in results:
-                    merged.update(part)
-                _reconcile_function_refs(merged)
-                all_functions = merged
-                return all_functions
+        if len(ranges) > 1 and raw_text.count(marker, 0, min(text_len, 2_000_000)) >= 10:
+            import multiprocessing
+            _PAR_RAW_TEXT = raw_text
+            _PAR_PARSE_RANGES = ranges
+            try:
+                ctx = multiprocessing.get_context("fork")
+                with ctx.Pool(processes=len(ranges)) as pool:
+                    results = pool.map(_parse_chunk_worker, range(len(ranges)))
+            finally:
+                _PAR_RAW_TEXT = ""
+                _PAR_PARSE_RANGES = []
+            merged: Dict[str, SharedFunctionInfo] = {}
+            for part in results:
+                merged.update(part)
+            _reconcile_function_refs(merged)
+            all_functions = merged
+            return all_functions
 
         return _parse_single(raw_text, first_sfi=True, reconcile=True)
 

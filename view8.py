@@ -99,41 +99,78 @@ _PAR_FUNCS = None
 _PAR_GV = None
 _PAR_WRITERS = None
 
-_CTX_WRITER_TOKENS = (
+_CTX_CREATE_TOKENS = (
     "CreateFunctionContext",
     "CreateBlockContext",
     "CreateCatchContext",
     "CreateEvalContext",
     "CreateWithContext",
-    "CreateClosure",
-    "DeclareGlobals",
 )
 
 
-def _is_context_or_global_writer(sfi) -> bool:
+def _classify_sfi_role(sfi):
+    """Classify a function as ('writer' | 'closure_only' | 'leaf').
+
+    - 'writer': creates a context AND creates closures (or declares globals),
+      so it must run sequentially in parent-first order to populate
+      `function_context_stack` and `GlobalVars`.
+    - 'closure_only': creates closures without creating a new context; its
+      children inherit its entry_context directly without running simplify.
+    - 'leaf': creates no closures (even if it has local block/catch contexts);
+      runs its entire pipeline in parallel with a disjoint worker ctx_id range.
+    """
+    has_ctx = False
+    has_clo = False
     for cl in (sfi.code or ()):
         inst = cl.v8_instruction
-        if inst:
-            for tok in _CTX_WRITER_TOKENS:
+        if not inst:
+            continue
+        if "DeclareGlobals" in inst:
+            return "writer"
+        if "CreateClosure" in inst:
+            has_clo = True
+            if has_ctx:
+                return "writer"
+        elif "Context" in inst:
+            for tok in _CTX_CREATE_TOKENS:
                 if tok in inst:
-                    return True
-    return False
+                    has_ctx = True
+                    if has_clo:
+                        return "writer"
+                    break
+    if has_clo:
+        return "closure_only"
+    return "leaf"
 
 
-def _lpt_buckets(names, funcs, n_buckets):
-    """Distribute function names into `n_buckets` balanced buckets by code size (LPT)."""
-    weighted = sorted(names, key=lambda n: len(funcs[n].code or ()), reverse=True)
+def _lpt_buckets(names, funcs, writers, n_buckets):
+    """Distribute function names into `n_buckets` balanced buckets (LPT).
+    Leaf functions run translate + simplify + idiomatic (~3x weight per line)
+    while writers already ran translate + simplify (~1x weight per line).
+    """
+    def _weight(n):
+        sz = len(funcs[n].code or ())
+        return (sz if n in writers else sz * 3) + 1
+
+    weighted = sorted(names, key=_weight, reverse=True)
     buckets = [[] for _ in range(n_buckets)]
     loads = [0] * n_buckets
     for name in weighted:
         min_idx = min(range(n_buckets), key=loads.__getitem__)
         buckets[min_idx].append(name)
-        loads[min_idx] += len(funcs[name].code or ()) + 1
-    return [b for b in buckets if b]
+        loads[min_idx] += _weight(name)
+    return [(idx, b) for idx, b in enumerate(buckets) if b]
 
 
-def _worker_decompile_bucket(names):
+def _worker_decompile_bucket(args):
+    worker_idx, names = args
+    from Simplify.function_context_stack import function_context_stack
     from Simplify.idiomatic import apply_idiomatic_passes
+    # Give each worker a disjoint synthetic ctx_id range so leaf functions with
+    # local CreateBlockContext/CreateCatchContext never collide in Scope[N].
+    base_id = max(function_context_stack.last_context_id + 1, 100_000)
+    function_context_stack.last_context_id = base_id + worker_idx * 100_000
+
     gv = _PAR_GV
     writers = _PAR_WRITERS
     out = []
@@ -183,23 +220,29 @@ def decompile(all_functions, jobs=None, keep_raw=False):
     import multiprocessing
     ctx = multiprocessing.get_context("fork")
 
-    # Step 1: Identify functions that create contexts, closures, or globals (~15-20%)
-    # and run translate + simplify + fill_global_variables on them sequentially in
-    # parent-first order so `function_context_stack` and `GlobalVars` are exact.
+    # Step 1: Run only true context+closure / global writers sequentially in
+    # parent-first order (~10-12% of functions). For closure-only functions
+    # (no Create*Context), directly propagate entry_context to child SFIs.
     writers = set()
     for name in ordered:
         sfi = all_functions[name]
-        if _is_context_or_global_writer(sfi):
+        role = _classify_sfi_role(sfi)
+        if role == "writer":
             writers.add(name)
             sfi.translate_bytecode()
             sfi.simplify_bytecode()
             sfi.fill_global_variables(global_vars)
+        elif role == "closure_only":
+            entry_ctx = function_context_stack.get_func_context(sfi.name, sfi.declarer)
+            for entry in (sfi.const_pool or ()):
+                if isinstance(entry, str) and entry in all_functions and entry != name:
+                    function_context_stack.add_function_context(entry, entry_ctx)
 
     # Step 2: Single fork pool across all CPU cores:
-    # - Leaf functions (~80%+) run their entire translate + simplify + idiomatic pipeline
+    # - Leaf & closure-only functions (~88%+) run their entire translate + simplify + idiomatic pipeline
     # - Writer functions run replace_const_pool + clean + idiomatic
     # Workers return only compact visible decompiled strings (no CodeLine pickling).
-    buckets = _lpt_buckets(ordered, all_functions, jobs)
+    buckets = _lpt_buckets(ordered, all_functions, writers, jobs)
     _PAR_FUNCS = all_functions
     _PAR_GV = global_vars
     _PAR_WRITERS = writers
