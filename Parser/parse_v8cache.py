@@ -91,22 +91,43 @@ def parse_v8cache_file(
     binary_path: Optional[str] = None,
     d8_dir: Optional[str] = None,
 ):
+    detected_version = None
     if not binary_path:
         # Try finding d8 or disassembler binary
         binary_path = find_d8_binary(d8_dir=d8_dir)
         if not binary_path:
-            # Check Bin directory for any binary
+            # Use built-in pure-Python .jsc header detection to look for a
+            # version-matched disassembler in Bin/ (if present).
             bin_dir = os.path.join(view8_dir, 'Bin')
+            try:
+                from Parser.header import detect_version
+                info = detect_version(file_name)
+                if info.v8_version and info.v8_version != "unknown":
+                    detected_version = info.v8_version
+            except Exception:
+                pass
+
             if os.path.isdir(bin_dir):
-                for f in os.listdir(bin_dir):
-                    candidate = os.path.join(bin_dir, f)
-                    if os.path.isfile(candidate) and (candidate.endswith('.exe') or os.access(candidate, os.X_OK)):
-                        binary_path = candidate
-                        break
+                if detected_version:
+                    for candidate_name in (f"{detected_version}.exe", detected_version, f"d8-{detected_version}"):
+                        candidate = os.path.join(bin_dir, candidate_name)
+                        if os.path.isfile(candidate):
+                            binary_path = candidate
+                            break
+                if not binary_path:
+                    for f in os.listdir(bin_dir):
+                        if f.lower().startswith("versiondetector"):
+                            continue
+                        candidate = os.path.join(bin_dir, f)
+                        if os.path.isfile(candidate) and (candidate.endswith('.exe') or os.access(candidate, os.X_OK)):
+                            binary_path = candidate
+                            break
 
     if not binary_path:
+        ver_hint = f" (detected V8 {detected_version})" if detected_version else ""
         raise FileNotFoundError(
-            "No disassembler or d8 binary found. Please specify --d8 <path> or --path <path>."
+            f"No disassembler or d8 binary found{ver_hint}. "
+            "Please specify --d8 <path>, --d8-dir <dir>, or --path <path>."
         )
 
     print(f"Executing disassembler binary: {binary_path}.")
