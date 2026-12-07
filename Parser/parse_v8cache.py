@@ -136,9 +136,9 @@ def parse_v8cache_file(
     return binary_path
 
 
-def parse_disassembled_file(out_name: str):
+def parse_disassembled_file(out_name: str, jobs: Optional[int] = None):
     print(f"Parsing disassembled file.")
-    all_func = parse_file(out_name)
+    all_func = parse_file(out_name, jobs=jobs)
     print(f"Parsing completed successfully ({len(all_func)} functions found).")
     return all_func
 

@@ -1,4 +1,14 @@
 class CodeLine:
+    __slots__ = (
+        "v8_opcode",
+        "line_num",
+        "v8_instruction",
+        "translated",
+        "decompiled",
+        "visible",
+        "metadata",
+    )
+
     def __init__(self, opcode="", line="", inst="", translated="", decompiled=""):
         self.v8_opcode = opcode
         self.line_num = line

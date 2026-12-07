@@ -786,31 +786,41 @@ class SimplifyCode:
             value = value[8:]
         return f"{reg} = {value}"
 
-    def simplify_block(self, prev_reg_scope):
+    def simplify_block(self, prev_reg_scope, prev_dep_index=None, prev_bracket_regs=None):
         block_type = get_block_type(self.line_index, self.code)
 
-        reg_scope = prev_reg_scope.copy() if block_type != "loop" else create_loop_reg_scope(prev_reg_scope)
+        if block_type == "loop":
+            reg_scope = create_loop_reg_scope(prev_reg_scope)
+            dep_index = {}
+            bracket_regs = set()
+        else:
+            reg_scope = prev_reg_scope.copy()
+            if prev_dep_index is not None:
+                dep_index = {d: s.copy() for d, s in prev_dep_index.items() if s}
+                bracket_regs = prev_bracket_regs.copy() if prev_bracket_regs else set()
+            else:
+                dep_index = {}
+                bracket_regs = set()
+                for k, v in reg_scope.items():
+                    if type(v) is not int and not v.was_overwritten:
+                        if v.deps:
+                            for d in v.deps:
+                                s = dep_index.get(d)
+                                if s is None:
+                                    dep_index[d] = {k}
+                                else:
+                                    s.add(k)
+                        if v.has_bracket:
+                            bracket_regs.add(k)
         overwritten_regs = {}
-        dep_index = {}
-        bracket_regs = set()
-        for k, v in reg_scope.items():
-            if type(v) is not int and not v.was_overwritten:
-                if v.deps:
-                    for d in v.deps:
-                        s = dep_index.get(d)
-                        if s is None:
-                            dep_index[d] = {k}
-                        else:
-                            s.add(k)
-                if v.has_bracket:
-                    bracket_regs.add(k)
 
         self.add_simplified_line("{")
         self.tab_level += 1
 
         while (line := self.get_next_line()) != "}":
             if line == "{":
-                self.simplify_block(prev_reg_scope | reg_scope)
+                merged_scope = prev_reg_scope | reg_scope
+                self.simplify_block(merged_scope, dep_index if len(merged_scope) == len(reg_scope) else None, bracket_regs if len(merged_scope) == len(reg_scope) else None)
                 continue
 
             self.add_simplified_line(self.simplify_line(line, reg_scope, prev_reg_scope, overwritten_regs, dep_index, bracket_regs))

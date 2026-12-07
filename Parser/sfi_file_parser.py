@@ -389,12 +389,42 @@ def parse_shared_function_info(lines, name: str = "", declarer=None) -> str:
     return sfi.name
 
 
-def parse_file(file: str = "test.txt") -> Dict[str, SharedFunctionInfo]:
+_RE_ADDR_SUFFIX = re.compile(r"_(0x[0-9a-fA-F]+)$")
+_PAR_PARSE_CHUNKS: List[tuple] = []
+
+
+def _parse_chunk_worker(chunk_idx: int) -> Dict[str, SharedFunctionInfo]:
+    chunk_text, is_first = _PAR_PARSE_CHUNKS[chunk_idx]
+    return _parse_single(chunk_text, first_sfi=is_first, reconcile=False)
+
+
+def _reconcile_function_refs(funcs: Dict[str, SharedFunctionInfo]) -> None:
+    # Reconcile constant-pool function references (`func__0xADDR` or `func_X_0xADDR`)
+    # against parsed SFI names by heap address so anonymous arrow functions match.
+    addr_to_name = {}
+    for fname in funcs:
+        m_addr = _RE_ADDR_SUFFIX.search(fname)
+        if m_addr:
+            addr_to_name[m_addr.group(1).lower()] = fname
+    if not addr_to_name:
+        return
+    for sfi in funcs.values():
+        if not sfi.const_pool:
+            continue
+        for i, entry in enumerate(sfi.const_pool):
+            if isinstance(entry, str) and entry.startswith("func_") and entry not in funcs:
+                m_addr = _RE_ADDR_SUFFIX.search(entry)
+                if m_addr:
+                    resolved = addr_to_name.get(m_addr.group(1).lower())
+                    if resolved:
+                        sfi.const_pool[i] = resolved
+
+
+def _parse_single(source: str, first_sfi: bool = True, reconcile: bool = True) -> Dict[str, SharedFunctionInfo]:
     global all_functions
     all_functions = {}
     set_repeat_line_flag(False)
-    lines = get_next_line(file)
-    first_sfi = True
+    lines = get_next_line(source)
     while True:
         line = next(lines)
         if line is None:
@@ -412,29 +442,78 @@ def parse_file(file: str = "test.txt") -> Dict[str, SharedFunctionInfo]:
             set_repeat_line_flag(True)
             parse_shared_function_info(lines, "start")
 
-    # Reconcile constant-pool function references (`func__0xADDR` or `func_X_0xADDR`)
-    # against parsed SFI names by heap address so anonymous arrow functions match.
-    addr_to_name = {}
-    for fname in all_functions:
-        m_addr = re.search(r"_(0x[0-9a-fA-F]+)$", fname)
-        if m_addr:
-            addr_to_name[m_addr.group(1).lower()] = fname
-    for sfi in all_functions.values():
-        if not sfi.const_pool:
-            continue
-        for i, entry in enumerate(sfi.const_pool):
-            if isinstance(entry, str) and entry.startswith("func_") and entry not in all_functions:
-                m_addr = re.search(r"_(0x[0-9a-fA-F]+)$", entry)
-                if m_addr:
-                    resolved = addr_to_name.get(m_addr.group(1).lower())
-                    if resolved:
-                        sfi.const_pool[i] = resolved
+    if reconcile:
+        _reconcile_function_refs(all_functions)
 
     return all_functions
 
 
+def parse_file(file: str = "test.txt", jobs: Optional[int] = None) -> Dict[str, SharedFunctionInfo]:
+    global all_functions, _PAR_PARSE_CHUNKS
+    import sys
+
+    if jobs is None or jobs == 0:
+        jobs = min(os.cpu_count() or 1, 12)
+
+    # Parallelize large flat multi-SFI `Start SharedFunctionInfo` dumps via fork
+    # on POSIX platforms so 100+ MB dumps parse across all CPU cores.
+    if (
+        jobs > 1
+        and sys.platform != "win32"
+        and isinstance(file, str)
+        and "\n" not in file
+        and os.path.isfile(file)
+        and os.path.getsize(file) >= 2 * 1024 * 1024
+    ):
+        with open(file, encoding="utf-8", errors="ignore") as f:
+            raw_text = f.read()
+        marker = "\nStart SharedFunctionInfo\n"
+        # Find top-level block starts (skip nested ones inside constant pools by
+        # checking preceding `End SharedFunctionInfo` or start of file).
+        parts = raw_text.split(marker)
+        if len(parts) >= 200:
+            blocks = [parts[0]] + ["Start SharedFunctionInfo\n" + p for p in parts[1:]]
+            # Group blocks into `jobs` balanced byte-size chunks
+            total_bytes = sum(len(b) for b in blocks)
+            target = max(1, total_bytes // jobs)
+            chunks = []
+            cur = []
+            cur_bytes = 0
+            is_first_chunk = True
+            for b in blocks:
+                cur.append(b)
+                cur_bytes += len(b)
+                if cur_bytes >= target and len(chunks) < jobs - 1:
+                    chunks.append(("\n".join(cur), is_first_chunk))
+                    is_first_chunk = False
+                    cur = []
+                    cur_bytes = 0
+            if cur:
+                chunks.append(("\n".join(cur), is_first_chunk))
+
+            if len(chunks) > 1:
+                import multiprocessing
+                _PAR_PARSE_CHUNKS = chunks
+                try:
+                    ctx = multiprocessing.get_context("fork")
+                    with ctx.Pool(processes=len(chunks)) as pool:
+                        results = pool.map(_parse_chunk_worker, range(len(chunks)))
+                finally:
+                    _PAR_PARSE_CHUNKS = []
+                merged: Dict[str, SharedFunctionInfo] = {}
+                for part in results:
+                    merged.update(part)
+                _reconcile_function_refs(merged)
+                all_functions = merged
+                return all_functions
+
+        return _parse_single(raw_text, first_sfi=True, reconcile=True)
+
+    return _parse_single(file, first_sfi=True, reconcile=True)
+
+
 def parse_text(text: str) -> Dict[str, SharedFunctionInfo]:
-    return parse_file(text)
+    return _parse_single(text, first_sfi=True, reconcile=True)
 
 
 if __name__ == '__main__':

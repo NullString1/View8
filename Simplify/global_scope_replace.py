@@ -48,6 +48,7 @@ def _print_assignments(scope_assignments):
         print(f"Scope[{x}][{y}] = {scope_assignments[key]}")
 
 _SCOPE_ASSIGN_RE = re.compile(r'Scope\[(\d+)\]\[(\d+)\] = (.+)$')
+_SCOPE_ANY_WRITE_RE = re.compile(r'Scope\[(\d+)\]\[(\d+)\]\s*(?:(?:>>>|>>|<<|[+\-*/%&|^])?=(?!=)|\+\+|--)|(?:\+\+|--)\s*Scope\[(\d+)\]\[(\d+)\]')
 _SCOPE_VALUE_RE = re.compile(r'([\w#$]+|\"[\w#$]+\")$')
 _SCOPE_EXCLUSION_RE = re.compile(r'(ACCU|r\d+|a\d+|this|arguments)$')
 _SCOPE_REF_RE = re.compile(r'Scope\[(\d+)\]\[(\d+)\](?![\[])')
@@ -73,7 +74,10 @@ def _replace_global_scope2_func(scope_lines, verbosity) -> int:
     # First pass: Find all unique Scope assignments
     for line_obj in scope_lines:
         raw = line_obj.decompiled
-        if "Scope[" not in raw or " = " not in raw:
+        if "Scope[" not in raw:
+            continue
+        has_write_op = ("=" in raw or "++" in raw or "--" in raw)
+        if not has_write_op:
             continue
         line = raw.strip()
         match = _SCOPE_ASSIGN_RE.match(line)
@@ -90,6 +94,13 @@ def _replace_global_scope2_func(scope_lines, verbosity) -> int:
             else:
                 scope_assignments[key] = value
             scope_counts[key] += 1
+        else:
+            # Also detect writes embedded in comma expressions or compound/inc-dec ops
+            # (e.g. `&& (r3 = Number(Scope[X][Y]), Scope[X][Y] = r3 + 1)` or `Scope[X][Y]++`)
+            for wm in _SCOPE_ANY_WRITE_RE.finditer(line):
+                k = (wm.group(1), wm.group(2)) if wm.group(1) is not None else (wm.group(3), wm.group(4))
+                scope_assignments[k] = None
+                scope_counts[k] += 1
     if verbosity > 1:
         _print_assignments(scope_assignments)
 
@@ -136,12 +147,12 @@ def _replace_global_scope2_func(scope_lines, verbosity) -> int:
     return replaced_count
 
 def replace_global_scope(all_functions, verbosity) -> int:
-    # Pre-collect only lines referencing `Scope[` so fixpoint passes skip 95%+ of lines.
+    # Pre-collect only visible lines referencing `Scope[` so fixpoint passes skip 95%+ of lines.
     scope_lines = [
         line_obj
         for func in all_functions.values()
         for line_obj in func.code
-        if line_obj.decompiled and "Scope[" in line_obj.decompiled
+        if line_obj.visible and line_obj.decompiled and "Scope[" in line_obj.decompiled
     ]
     if not scope_lines:
         return 0

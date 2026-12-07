@@ -38,7 +38,7 @@ def resolve_normalize_map_path(requested_path, out_path, input_path,
 from typing import Optional, Union, Dict
 
 
-def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None, d8_dir=None):
+def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None, d8_dir=None, jobs=None):
     out_name = 'disasm.tmp'
     view8_dir = os.path.dirname(os.path.abspath(__file__))
     used_bin = disassembler
@@ -49,7 +49,7 @@ def disassemble(in_file, input_is_disassembled, disassembler, jsc_path=None, d8_
         # Disassemble the file
         used_bin = parse_v8cache_file(in_file, out_name, view8_dir, disassembler, d8_dir=d8_dir)
 
-    all_functions = parse_disassembled_file(out_name)
+    all_functions = parse_disassembled_file(out_name, jobs=jobs)
     actual_jsc = in_file if not input_is_disassembled else jsc_path
     if actual_jsc:
         from Parser.poolinfo import enrich_functions_from_jsc
@@ -95,13 +95,127 @@ def _order_parents_first(all_functions):
     return ordered
 
 
-def decompile(all_functions):
+_PAR_FUNCS = None
+_PAR_GV = None
+_PAR_WRITERS = None
+
+_CTX_WRITER_TOKENS = (
+    "CreateFunctionContext",
+    "CreateBlockContext",
+    "CreateCatchContext",
+    "CreateEvalContext",
+    "CreateWithContext",
+    "CreateClosure",
+    "DeclareGlobals",
+)
+
+
+def _is_context_or_global_writer(sfi) -> bool:
+    for cl in (sfi.code or ()):
+        inst = cl.v8_instruction
+        if inst:
+            for tok in _CTX_WRITER_TOKENS:
+                if tok in inst:
+                    return True
+    return False
+
+
+def _lpt_buckets(names, funcs, n_buckets):
+    """Distribute function names into `n_buckets` balanced buckets by code size (LPT)."""
+    weighted = sorted(names, key=lambda n: len(funcs[n].code or ()), reverse=True)
+    buckets = [[] for _ in range(n_buckets)]
+    loads = [0] * n_buckets
+    for name in weighted:
+        min_idx = min(range(n_buckets), key=loads.__getitem__)
+        buckets[min_idx].append(name)
+        loads[min_idx] += len(funcs[name].code or ()) + 1
+    return [b for b in buckets if b]
+
+
+def _worker_decompile_bucket(names):
+    from Simplify.idiomatic import apply_idiomatic_passes
+    gv = _PAR_GV
+    writers = _PAR_WRITERS
+    out = []
+    for name in names:
+        sfi = _PAR_FUNCS[name]
+        if name not in writers:
+            sfi.translate_bytecode()
+            sfi.simplify_bytecode()
+        sfi.replace_const_pool(gv)
+        sfi.clean_decompiled_code()
+        apply_idiomatic_passes(sfi.code, sfi)
+        visible_lines = [
+            line.decompiled
+            for line in (sfi.code or ())
+            if line.visible and line.decompiled
+        ]
+        out.append((name, visible_lines, sfi.rest_param, sfi.default_params, sfi.declared_regs))
+    return out
+
+
+def decompile(all_functions, jobs=None, keep_raw=False):
+    import sys
     from Simplify.function_context_stack import function_context_stack
+    from Translate.jump_blocks import CodeLine
+    global _PAR_FUNCS, _PAR_GV, _PAR_WRITERS
+
     function_context_stack.reset()
     global_vars = GlobalVars()
     print(f"Decompiling {len(all_functions)} functions.")
-    for name in _order_parents_first(all_functions):
-        all_functions[name].decompile(global_vars)
+    ordered = _order_parents_first(all_functions)
+
+    if jobs is None or jobs == 0:
+        jobs = min(os.cpu_count() or 1, 12)
+
+    use_parallel = (
+        jobs > 1
+        and not keep_raw
+        and sys.platform != "win32"
+        and len(ordered) >= 200
+    )
+
+    if not use_parallel:
+        for name in ordered:
+            all_functions[name].decompile(global_vars)
+        return
+
+    import multiprocessing
+    ctx = multiprocessing.get_context("fork")
+
+    # Step 1: Identify functions that create contexts, closures, or globals (~15-20%)
+    # and run translate + simplify + fill_global_variables on them sequentially in
+    # parent-first order so `function_context_stack` and `GlobalVars` are exact.
+    writers = set()
+    for name in ordered:
+        sfi = all_functions[name]
+        if _is_context_or_global_writer(sfi):
+            writers.add(name)
+            sfi.translate_bytecode()
+            sfi.simplify_bytecode()
+            sfi.fill_global_variables(global_vars)
+
+    # Step 2: Single fork pool across all CPU cores:
+    # - Leaf functions (~80%+) run their entire translate + simplify + idiomatic pipeline
+    # - Writer functions run replace_const_pool + clean + idiomatic
+    # Workers return only compact visible decompiled strings (no CodeLine pickling).
+    buckets = _lpt_buckets(ordered, all_functions, jobs)
+    _PAR_FUNCS = all_functions
+    _PAR_GV = global_vars
+    _PAR_WRITERS = writers
+    try:
+        with ctx.Pool(processes=len(buckets)) as pool:
+            for chunk in pool.map(_worker_decompile_bucket, buckets):
+                for name, visible_lines, rest_param, default_params, declared_regs in chunk:
+                    sfi = all_functions[name]
+                    sfi.code = [CodeLine(decompiled=d) for d in visible_lines]
+                    sfi.rest_param = rest_param
+                    sfi.default_params = default_params
+                    sfi.declared_regs = declared_regs
+    finally:
+        _PAR_FUNCS = None
+        _PAR_GV = None
+        _PAR_WRITERS = None
 
 
 def propagate_global_scope(all_func, verbosity=0):
@@ -245,6 +359,8 @@ def main():
                              "per-call lexical contexts, and minimal runtime shim).")
     parser.add_argument('--detect-version', '--detect_version', '-V', dest='detect_version', action='store_true',
                         help="Detect V8, Node.js, and Electron version from input JSC file and exit.")
+    parser.add_argument('--jobs', '-j', type=int, default=0,
+                        help="Number of worker processes for parallel decompilation (0 = auto, 1 = single-threaded).")
     args = parser.parse_args()
 
     if not os.path.isfile(args.inp):
@@ -307,7 +423,7 @@ def main():
         disassembled = False
         if args.input_format == 'disassembled':
             disassembled = True
-        all_func = disassemble(args.inp, disassembled, args.d8 or args.path, jsc_path=args.jsc, d8_dir=args.d8_dir)
+        all_func = disassemble(args.inp, disassembled, args.d8 or args.path, jsc_path=args.jsc, d8_dir=args.d8_dir, jobs=args.jobs)
         if args.normalize:
             # Normalize before decompilation so every downstream artifact
             # (decompiled code, scope propagation, tree splitting) uses the
@@ -317,7 +433,13 @@ def main():
                 verbosity=args.verbosity,
                 mapping_csv=normalize_map_path,
             )
-        decompile(all_func)
+        keep_raw = (
+            'v8_opcode' in args.export_format
+            or 'translated' in args.export_format
+            or 'serialized' in args.export_format
+            or args.show_all
+        )
+        decompile(all_func, jobs=args.jobs, keep_raw=keep_raw)
 
     if args.scope:
         print("Propagating scope arguments...")
