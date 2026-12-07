@@ -2,6 +2,19 @@ import re
 from collections import deque
 from Simplify.function_context_stack import function_context_stack
 
+_RE_CALL = re.compile(r"[\w\]]\(")
+_RE_CONST_START = re.compile(r"^[\(]*(Scope|ConstPool|ConstPoolLiteral|<|true|false|Undefined|Null|null|[+-]?\d)")
+_RE_REG_PROP = re.compile(r"^[ra]\d+\[[\(]*(ConstPool|ConstPoolLiteral)\[\d+\]")
+_RE_SCOPE_IDX = re.compile(r"^Scope\[(\d+)\]$")
+_RE_REG_TOKEN = re.compile(r"(ACCU|CASE_\d+|[ra]\d+)")
+_RE_REG_TOKEN_BOUNDED = re.compile(r"\b(?:ACCU|CASE_\d+|[ra]\d+)\b")
+_RE_PREV_STORE = re.compile(r"^([ra]\d+) = (.+)$")
+_RE_DESTR = re.compile(r"^\[([ra]\d+(?:,\s*[ra]\d+)+)\] = (.+)$")
+_RE_LHS_REG = re.compile(r"^(ACCU|CASE_\d+|[ra]\d+) = ")
+_RE_MUT_PROP = re.compile(r"^(?:delete\s+)?((?:[A-Za-z_$][\w$]*|Scope\[\d+\]\[\d+\]|<this>))\[")
+_RE_SCOPE_SUB = re.compile(r"Scope\[([^\]]+)\]")
+_EMPTY_FROZENSET = frozenset()
+
 
 def get_block_type(idx, lines):
     # Determine the type of code block based on the content of the first line.
@@ -38,28 +51,24 @@ def reg_is_constant(reg, value):
         return True
 
     # Variable is set to a function result
-    if re.search(r"[\w\]]\(", value):
+    if "(" in value and _RE_CALL.search(value):
         return False
 
     # Variable is set to a constant value
-    if re.search(r"^[\(]*(Scope|ConstPool|ConstPoolLiteral|<|true|false|Undefined|Null|null|[+-]?\d)", value):
+    if _RE_CONST_START.search(value):
         return True
 
     # Variable is set to register[ConstPool[idx]]
-    if re.search(r"^[ra]\d+\[[\(]*(ConstPool|ConstPoolLiteral)\[\d+\]", value):
+    if "[" in value and _RE_REG_PROP.search(value):
         return True
 
     return False
 
 
 def get_context_idx_from_var(var):
-    #if var.was_overwritten:
-    #    return
-    pattern = r"^Scope\[(\d+)\]$"
-    match = re.match(pattern, var.value)
+    match = _RE_SCOPE_IDX.match(var.value)
     if match:
         return int(match.group(1))
-    
     return None
 
 
@@ -70,6 +79,7 @@ def is_reg_defined_in_reg_value(reg, value):
         if idx + reg_len == len(value) or not value[idx+reg_len].isdigit():
             return True
         idx = value.find(reg, idx + 1)
+    return False
 
 
 def create_loop_reg_scope(prev_reg_scope):
@@ -103,10 +113,20 @@ def close_loop_reg_scope(prev_reg_scope, reg_scope):
 
 
 class Register:
+    __slots__ = ("value", "was_overwritten", "all_initialized_index", "was_read_unsubstituted", "deps", "has_bracket")
+
     def __init__(self, value, init_index, was_overwritten=False):
         self.value = value
         self.was_overwritten = was_overwritten
         self.all_initialized_index = [init_index]
+        self.was_read_unsubstituted = False
+        if value and not was_overwritten:
+            toks = _RE_REG_TOKEN_BOUNDED.findall(value)
+            self.deps = frozenset(toks) if toks else _EMPTY_FROZENSET
+            self.has_bracket = "[" in value
+        else:
+            self.deps = _EMPTY_FROZENSET
+            self.has_bracket = False
 
 
 class SimplifyCode:
@@ -287,7 +307,10 @@ class SimplifyCode:
         # Allocate stable IDs first; parent edges are filled after dataflow.
         context_opcodes = []
         for index in actual_indexes:
-            opcode, args = self._parse_instruction(self.code[index].v8_instruction)
+            inst = self.code[index].v8_instruction
+            if "Context" not in inst:
+                continue
+            opcode, args = self._parse_instruction(inst)
             if opcode in {
                 "CreateFunctionContext", "CreateBlockContext", "CreateCatchContext",
                 "CreateEvalContext", "CreateWithContext"
@@ -311,9 +334,12 @@ class SimplifyCode:
 
         self.sfi.created_contexts = sorted(set(self.context_id_by_line.values()))
 
-        # The overwhelmingly common case is one function context activated at
-        # entry and never popped.  It is path-insensitive and does not justify a
-        # CFG walk over very large generated functions.
+        # Fast path 1: no context-modifying instructions at all (the vast
+        # majority of JS functions) — entry_context stays active everywhere.
+        if not context_opcodes:
+            return
+
+        # Fast path 2: one function context activated at entry and never popped.
         if (
             len(self.context_id_by_line) == 1
             and [opcode for _, opcode in context_opcodes].count("PushContext") == 1
@@ -490,7 +516,9 @@ class SimplifyCode:
 
             return f"Scope[{function_context_stack.get_context(start_context, int(steps))}]"
 
-        return re.sub(r"Scope\[([^\]]+)\]", replace_scope, line)
+        if "Scope[" not in line:
+            return line
+        return _RE_SCOPE_SUB.sub(replace_scope, line)
 
     def replace_reg_with_constant(self, line, reg_scope):
         def replace_reg(match):
@@ -520,27 +548,50 @@ class SimplifyCode:
                 self.code[idx].visible = True
             return reg
 
-        return re.sub(r"(ACCU|CASE_\d+|[ra]\d+)", replace_reg, line)
+        return _RE_REG_TOKEN.sub(replace_reg, line)
 
-    def add_reg_to_reg_scope(self, reg, value, reg_scope, prev_reg_scope, overwritten_regs):
+    def add_reg_to_reg_scope(self, reg, value, reg_scope, prev_reg_scope, overwritten_regs, dep_index=None, bracket_regs=None):
         if reg in reg_scope:
             del reg_scope[reg]
+            if bracket_regs is not None:
+                bracket_regs.discard(reg)
 
         # if the reg was used in prev_reg_scope mark it as was_overwritten and save the current idx to overwritten_regs
         if reg in prev_reg_scope:
             prev_reg_scope[reg].was_overwritten = True
             overwritten_regs[reg] = self.line_index
 
-        # Check if a local reg value is now overwritten in any local variables
-        for k, v in reg_scope.items():
-            if type(v) == int:
-                continue
-            if is_reg_defined_in_reg_value(reg, v.value):
-                reg_scope[k].was_overwritten = True
+        # Check if a local reg value is now overwritten in any local variables.
+        # Use O(1) reverse dependency index when available.
+        if dep_index is not None:
+            dependents = dep_index.pop(reg, None)
+            if dependents:
+                for k in dependents:
+                    v = reg_scope.get(k)
+                    if v is not None and type(v) is not int:
+                        v.was_overwritten = True
+                        if bracket_regs is not None:
+                            bracket_regs.discard(k)
+        else:
+            for k, v in reg_scope.items():
+                if type(v) == int or v.was_overwritten:
+                    continue
+                if is_reg_defined_in_reg_value(reg, v.value):
+                    v.was_overwritten = True
 
         # Add the reg to reg_scope dictionary
         if reg_is_constant(reg, value):
-            reg_scope[reg] = Register(value, self.line_index)
+            reg_obj = Register(value, self.line_index)
+            reg_scope[reg] = reg_obj
+            if dep_index is not None and reg_obj.deps:
+                for d in reg_obj.deps:
+                    s = dep_index.get(d)
+                    if s is None:
+                        dep_index[d] = {reg}
+                    else:
+                        s.add(reg)
+            if bracket_regs is not None and reg_obj.has_bracket:
+                bracket_regs.add(reg)
 
 
     def find_previous_store_of_accu_value(self, value):
@@ -564,7 +615,7 @@ class SimplifyCode:
                 continue
 
             line = line_obj.decompiled.strip()
-            match = re.match(r"^([ra]\d+) = (.+)$", line)
+            match = _RE_PREV_STORE.match(line)
             if match and match.group(2) == value:
                 return match.group(1)
 
@@ -605,13 +656,17 @@ class SimplifyCode:
 
         return None
 
-    def simplify_line(self, line, reg_scope, prev_reg_scope, overwritten_regs):
+    def simplify_line(self, line, reg_scope, prev_reg_scope, overwritten_regs, dep_index=None, bracket_regs=None):
         instruction = getattr(self.code[self.line_index], "v8_instruction", "") or ""
-        opcode, args = self._parse_instruction(instruction)
+        if "Context" in instruction:
+            opcode, args = self._parse_instruction(instruction)
+        else:
+            opcode, args = "", ()
 
-        flow_current = self._flow_current_context()
-        if flow_current is not None:
-            reg_scope["current_context"] = flow_current
+        if self.context_state_by_line:
+            flow_current = self._flow_current_context()
+            if flow_current is not None:
+                reg_scope["current_context"] = flow_current
 
         # Model context creation, activation, and restoration as three distinct
         # V8 operations.  The previous implementation activated a context on
@@ -660,18 +715,18 @@ class SimplifyCode:
         # 2 outputs; ForInPrepare writes 3 outputs). Treat the list as an
         # assignment so stale register values are not substituted into the LHS,
         # and invalidate each output register.
-        destr_match = re.match(r"^\[([ra]\d+(?:,\s*[ra]\d+)+)\] = (.+)$", line)
+        destr_match = _RE_DESTR.match(line) if line.startswith("[") else None
         if destr_match:
             regs = [r.strip() for r in destr_match.group(1).split(",")]
             value = self.replace_reg_with_constant(destr_match.group(2), reg_scope)
             for reg in regs:
                 self.add_reg_to_reg_scope(
-                    reg, "", reg_scope, prev_reg_scope, overwritten_regs
+                    reg, "", reg_scope, prev_reg_scope, overwritten_regs, dep_index, bracket_regs
                 )
             return f";[{', '.join(regs)}] = {value}"
 
         # replace constant regs
-        if not re.search(r"^(ACCU|CASE_\d+|[ra]\d+) = ", line):
+        if not _RE_LHS_REG.match(line):
             simplified_return = self.simplify_return_line(line, reg_scope)
             if simplified_return is not None:
                 return simplified_return
@@ -680,15 +735,24 @@ class SimplifyCode:
             # cached property reads on the same object in reg_scope so later
             # reads don't re-evaluate the mutated property (without clobbering
             # unrelated receiver method lookups like `r2 = r3["concat"]`).
-            m_mut = re.match(
-                r"^(?:delete\s+)?((?:[A-Za-z_$][\w$]*|Scope\[\d+\]\[\d+\]|<this>))\[",
-                res,
-            )
+            m_mut = _RE_MUT_PROP.match(res) if "[" in res else None
             if m_mut:
-                mut_obj = m_mut.group(1)
-                for k, v in reg_scope.items():
-                    if not isinstance(v, int) and f"{mut_obj}[" in v.value:
-                        v.was_overwritten = True
+                mut_prefix = f"{m_mut.group(1)}["
+                if bracket_regs is not None:
+                    to_remove = []
+                    for k in bracket_regs:
+                        v = reg_scope.get(k)
+                        if v is None or v.was_overwritten:
+                            to_remove.append(k)
+                        elif mut_prefix in v.value:
+                            v.was_overwritten = True
+                            to_remove.append(k)
+                    for k in to_remove:
+                        bracket_regs.discard(k)
+                else:
+                    for k, v in reg_scope.items():
+                        if not isinstance(v, int) and not v.was_overwritten and mut_prefix in v.value:
+                            v.was_overwritten = True
             return res
 
         reg, value = line.split(" = ", 1)
@@ -696,7 +760,7 @@ class SimplifyCode:
         value = self.replace_reg_with_constant(value, reg_scope)
 
         # Add the new reg to the reg scope dictionary
-        self.add_reg_to_reg_scope(reg, value, reg_scope, prev_reg_scope, overwritten_regs)
+        self.add_reg_to_reg_scope(reg, value, reg_scope, prev_reg_scope, overwritten_regs, dep_index, bracket_regs)
         # When `rN = ACCU` materializes a non-constant expression (call, allocation,
         # object/array literal) into rN, point ACCU at `rN` so subsequent reads of
         # ACCU (e.g. `Star6; Star7` or `Star1; JumpIfFalse`) reuse `rN` instead of
@@ -709,8 +773,17 @@ class SimplifyCode:
             and "ACCU" in reg_scope
         ):
             prev_accu_idx = reg_scope["ACCU"].all_initialized_index[0]
-            reg_scope["ACCU"] = Register(reg, prev_accu_idx)
-        value = re.sub(r"^mutable ", "", value)
+            accu_obj = Register(reg, prev_accu_idx)
+            reg_scope["ACCU"] = accu_obj
+            if dep_index is not None and accu_obj.deps:
+                for d in accu_obj.deps:
+                    s = dep_index.get(d)
+                    if s is None:
+                        dep_index[d] = {"ACCU"}
+                    else:
+                        s.add("ACCU")
+        if value.startswith("mutable "):
+            value = value[8:]
         return f"{reg} = {value}"
 
     def simplify_block(self, prev_reg_scope):
@@ -718,6 +791,19 @@ class SimplifyCode:
 
         reg_scope = prev_reg_scope.copy() if block_type != "loop" else create_loop_reg_scope(prev_reg_scope)
         overwritten_regs = {}
+        dep_index = {}
+        bracket_regs = set()
+        for k, v in reg_scope.items():
+            if type(v) is not int and not v.was_overwritten:
+                if v.deps:
+                    for d in v.deps:
+                        s = dep_index.get(d)
+                        if s is None:
+                            dep_index[d] = {k}
+                        else:
+                            s.add(k)
+                if v.has_bracket:
+                    bracket_regs.add(k)
 
         self.add_simplified_line("{")
         self.tab_level += 1
@@ -727,7 +813,7 @@ class SimplifyCode:
                 self.simplify_block(prev_reg_scope | reg_scope)
                 continue
 
-            self.add_simplified_line(self.simplify_line(line, reg_scope, prev_reg_scope, overwritten_regs))
+            self.add_simplified_line(self.simplify_line(line, reg_scope, prev_reg_scope, overwritten_regs, dep_index, bracket_regs))
 
         self.tab_level -= 1
         self.add_simplified_line("}")

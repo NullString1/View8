@@ -128,13 +128,21 @@ def parse_object(lines, func_name: str) -> str:
     return object_literal
 
 
+_RE_BYTECODE_LINE = re.compile(r"^[^@]*@\s*(\d+)\s*:\s*([0-9a-fA-F]{2}(?:\s+[0-9a-fA-F]{2})*)\s+([A-Za-z]\S*.*)$")
+_RE_BYTECODE_FALLBACK = re.compile(r"@\s*(\d+)\s*:\s*(.+)$")
+_RE_CONST_LINE = re.compile(r"^(\d+(?:\-\d+)?):\s*(0x[0-9a-fA-F]+\s*)?(.+)")
+_RE_BIGINT = re.compile(r"^<BigInt\s+(-?)(?:\.\.\.)?(\d+)>$")
+_RE_SFI_NAME = re.compile(r"<SharedFunctionInfo\s*([^>]*)>")
+_RE_SAFE_IDENT = re.compile(r"[^a-zA-Z0-9_$]")
+
+
 def parse_bytecode_line(line: str) -> CodeLine:
-    match = re.search(r"^[^@]*@\s*(\d+)\s*:\s*([0-9a-fA-F]{2}(?:\s+[0-9a-fA-F]{2})*)\s+([A-Za-z]\S*.*)$", line)
+    match = _RE_BYTECODE_LINE.match(line)
     if match:
         offset, opcode, inst = match.groups()
         return CodeLine(opcode=opcode.strip(), line=int(offset), inst=inst.strip())
     # Try simpler fallback match
-    match_fallback = re.search(r"@\s*(\d+)\s*:\s*(.+)$", line)
+    match_fallback = _RE_BYTECODE_FALLBACK.search(line)
     if match_fallback:
         offset, rest = match_fallback.groups()
         parts = rest.strip().split(None, 1)
@@ -155,7 +163,7 @@ def parse_bytecode(line: str, lines) -> List[CodeLine]:
 
 def parse_const_line(lines, func_name: str):
     var_line = next(lines)
-    match = re.search(r"^(\d+(?:\-\d+)?):\s*(0x[0-9a-fA-F]+\s*)?(.+)", var_line)
+    match = _RE_CONST_LINE.match(var_line)
     if not match:
         raise ValueError(f"Invalid constant line format: {var_line}")
 
@@ -168,15 +176,15 @@ def parse_const_line(lines, func_name: str):
     if value == "<null>":
         return var_idx, "null"
     if value.startswith("<BigInt"):
-        bm = re.match(r"^<BigInt\s+(-?)(?:\.\.\.)?(\d+)>$", value)
+        bm = _RE_BIGINT.match(value)
         if bm:
             return var_idx, f"{bm.group(1)}{bm.group(2)}n"
     if value.startswith("<String"):
         return var_idx, clean_pool_value(value)
     if value.startswith("<SharedFunctionInfo"):
-        sfi_match = re.search(r"<SharedFunctionInfo\s*([^>]*)>", value)
+        sfi_match = _RE_SFI_NAME.search(value)
         sfi_name = sfi_match.group(1).strip() if sfi_match else ""
-        safe_sfi_name = re.sub(r"[^a-zA-Z0-9_$]", "_", sfi_name) if sfi_name else ""
+        safe_sfi_name = _RE_SAFE_IDENT.sub("_", sfi_name) if sfi_name else ""
         addr = address.strip() if address else ""
         func_ref = f"func_{safe_sfi_name}_{addr}" if addr else (f"func_{safe_sfi_name}" if safe_sfi_name else "func_unknown")
         next_line = next(lines)

@@ -1514,6 +1514,13 @@ def _is_reg_dead_after(visible, reg, start_idx):
     return True
 
 
+_STAGING_ASSIGN_RE = re.compile(r"^(\s*)(r\d+)\s*=\s*(.+)$")
+_STAGING_MUT_AFTER_RE = re.compile(r"^\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)")
+_STAGING_DESTR_BEFORE_RE = re.compile(r";\[[^\]]*$")
+_STAGING_PROP_LHS_RE = re.compile(r"^(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]]+\])*\s*=(?!=)")
+_STAGING_NUM_RE = re.compile(r"^-?\d")
+
+
 def _inline_single_use_staging_regs(code):
     """Inline single-use pure staging registers (`rK = expr`) into the following
     statement when `rK` is referenced once as an r-value and dead afterward.
@@ -1527,26 +1534,31 @@ def _inline_single_use_staging_regs(code):
         for i in range(n - 2, -1, -1):
             if not visible[i].visible:
                 continue
-            m = re.match(r"^(\s*)(r\d+)\s*=\s*(.+)$", visible[i].decompiled)
+            line_i = visible[i].decompiled
+            if "=" not in line_i:
+                continue
+            m = _STAGING_ASSIGN_RE.match(line_i)
             if not m:
                 continue
             _, reg, rhs = m.groups()
+            nxt = visible[i + 1].decompiled
+            if reg not in nxt or "\n" in nxt:
+                continue
             rhs = rhs.strip()
+            if len(nxt) + len(rhs) > 120:
+                continue
             if not _PURE_STAGING_RHS_RE.match(rhs):
                 continue
-            reg_re = re.compile(rf"\b{re.escape(reg)}\b")
-            if reg_re.search(rhs):
-                continue
-
-            nxt = visible[i + 1].decompiled
             nxt_s = nxt.strip()
             if (
                 not nxt_s
                 or nxt_s in ("{", "}")
                 or nxt_s.startswith(("while", "for", "switch", "try", "catch", "else", "class ", "const __ctor_"))
                 or "DefineClass(" in nxt_s
-                or "\n" in nxt
             ):
+                continue
+            reg_re = re.compile(rf"\b{re.escape(reg)}\b")
+            if reg in rhs and reg_re.search(rhs):
                 continue
 
             # Must appear exactly once in `nxt`
@@ -1558,23 +1570,20 @@ def _inline_single_use_staging_regs(code):
             pos = matches[0].start()
             before = nxt[:pos]
             after = nxt[matches[0].end():]
-            if re.match(r"^\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)", after):
+            if _STAGING_MUT_AFTER_RE.match(after):
                 continue
-            if re.search(r";\[[^\]]*$", before):
+            if ";[" in before and _STAGING_DESTR_BEFORE_RE.search(before):
                 continue
-            if before.strip() == "" and re.match(r"^(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]]+\])*\s*=(?!=)", after):
+            if before.strip() == "" and _STAGING_PROP_LHS_RE.match(after):
                 continue
             # Do not inline a number literal as a method call receiver (`123.toString`)
-            if after.startswith(".") and re.match(r"^-?\d", rhs):
+            if after.startswith(".") and _STAGING_NUM_RE.match(rhs):
                 continue
             # Do not inline into `delete rK[...]` where `rK` is target
             if nxt_s.startswith("delete ") and pos < nxt.find("["):
                 continue
             # Avoid comma expressions that could reorder side effects
             if "," in nxt_s and ("(" not in nxt_s or nxt_s.startswith("if ")):
-                continue
-            # Keep lines readable
-            if len(nxt) + len(rhs) > 120:
                 continue
 
             if not _is_reg_dead_after(visible, reg, i + 2):
@@ -2494,6 +2503,16 @@ def _strip_dead_accu_call_lhs(code):
             visible[i].decompiled = f"{indent}{rhs}"
 
 
+_CALL_CHAIN_DEF_RE = re.compile(r"^(\s*)(r\d+)\s*=\s*([A-Za-z_$][A-Za-z0-9_$.\[\]]*\([^;]*\))$")
+_DECL_REG_RE = re.compile(r"\b(r\d+)\b")
+_DECL_FOR_RE = re.compile(r"^for\s*\((r\d+)\s*=\s*([^;]+);([^;]+);([^)]+)\)$")
+_DECL_FOR_IO_RE = re.compile(r"^for\s*\((r\d+)\s+(of|in)\s+(.+)\)$")
+_DECL_DESTR_RE = re.compile(r"^;?\[([^\]]+)\]\s*=\s*(.+)$")
+_DECL_DESTR_PART_RE = re.compile(r"^(r\d+)(?:\s*=\s*.+)?$")
+_DECL_ASSIGN_RE = re.compile(r"^(r\d+)\s*=\s*(.+)$")
+_DECL_CHAIN_RE = re.compile(r"^(?:ACCU|r\d+|func_)\s*=")
+
+
 def _inline_single_use_call_chains(code):
     """Inline a single-use call result `rK = call(...)` into the immediately
     following single-argument call `fn(rK)` / `obj.method(rK)` or chained method
@@ -2504,20 +2523,21 @@ def _inline_single_use_call_chains(code):
     for i in range(n - 1):
         if not visible[i].visible:
             continue
-        m = re.match(r"^(\s*)(r\d+)\s*=\s*([A-Za-z_$][A-Za-z0-9_$.\[\]]*\([^;]*\))$", visible[i].decompiled)
+        line_i = visible[i].decompiled
+        if "(" not in line_i or "=" not in line_i or "\n" in line_i:
+            continue
+        m = _CALL_CHAIN_DEF_RE.match(line_i)
         if not m:
             continue
         _, reg, call_rhs = m.groups()
+        nxt = visible[i + 1].decompiled
+        if reg not in nxt or "\n" in nxt:
+            continue
         call_rhs = call_rhs.strip()
-        if "\n" in visible[i].decompiled or not _has_balanced_parens(call_rhs):
+        if len(nxt) + len(call_rhs) > 110 or not _has_balanced_parens(call_rhs):
             continue
         reg_re = re.compile(rf"\b{re.escape(reg)}\b")
-        if reg_re.search(call_rhs):
-            continue
-
-        nxt = visible[i + 1].decompiled
-        nxt_s = nxt.strip()
-        if "\n" in nxt or len(nxt) + len(call_rhs) > 110:
+        if reg in call_rhs and reg_re.search(call_rhs):
             continue
         if len(reg_re.findall(nxt)) != 1:
             continue
@@ -2546,14 +2566,16 @@ def _inline_single_use_call_chains(code):
 
 def _is_reg_written_in_line(reg, text):
     """Return True if `reg` is assigned or mutated on `text`."""
+    if "=" not in text and "++" not in text and "--" not in text and "for " not in text and "for(" not in text:
+        return False
     if re.search(
         rf"(?:^|\W)(?:{re.escape(reg)}\s*(?:(?:>>>|>>|<<|[+\-*/%&|^])?=(?!=)|\+\+|--)|(?:\+\+|--)\s*{re.escape(reg)}\b)",
         text,
     ):
         return True
-    if re.search(rf";?\[[^\]]*\b{re.escape(reg)}\b[^\]]*\]\s*=", text):
+    if "[" in text and re.search(rf";?\[[^\]]*\b{re.escape(reg)}\b[^\]]*\]\s*=", text):
         return True
-    if re.search(rf"\bfor\s*\(\s*(?:(?:const|let|var)\s+)?{re.escape(reg)}\s+(?:in|of)\b", text):
+    if "for" in text and re.search(rf"\bfor\s*\(\s*(?:(?:const|let|var)\s+)?{re.escape(reg)}\s+(?:in|of)\b", text):
         return True
     return False
 
@@ -2580,35 +2602,44 @@ def _synthesize_declarations(code, sfi=None):
     block_paths = [None] * n
     switch_blocks = set()
     stack = [0]
+    cur_tuple = (0,)
     next_id = 1
     for i, line in enumerate(visible):
         s = line.decompiled.strip()
         if s == "{":
             if i == 0:
-                block_paths[i] = tuple(stack)
+                block_paths[i] = cur_tuple
             else:
                 prev_s = visible[i - 1].decompiled.strip()
                 bid = next_id
                 next_id += 1
                 stack.append(bid)
+                cur_tuple = tuple(stack)
                 if prev_s.startswith("switch ") or prev_s.startswith("switch("):
                     switch_blocks.add(bid)
-                block_paths[i] = tuple(stack)
+                block_paths[i] = cur_tuple
         elif s == "}" or s.startswith("} while"):
             if len(stack) > 1:
                 stack.pop()
+                cur_tuple = tuple(stack)
             # `} while (cond)` evaluates `cond` in the enclosing parent scope
-            block_paths[i] = tuple(stack)
+            block_paths[i] = cur_tuple
         else:
-            block_paths[i] = tuple(stack)
+            block_paths[i] = cur_tuple
 
     # 2. Index every occurrence of every `r\d+` register across the function
     reg_uses = {}
-    reg_re = re.compile(r"\b(r\d+)\b")
     for i, line in enumerate(visible):
-        for m in reg_re.finditer(line.decompiled):
+        dec = line.decompiled
+        if "r" not in dec:
+            continue
+        for m in _DECL_REG_RE.finditer(dec):
             reg = m.group(1)
-            reg_uses.setdefault(reg, []).append(i)
+            lst = reg_uses.get(reg)
+            if lst is None:
+                reg_uses[reg] = [i]
+            else:
+                lst.append(i)
 
     rest_param = getattr(sfi, "rest_param", None) if sfi is not None else None
     declared = set()
@@ -2618,108 +2649,118 @@ def _synthesize_declarations(code, sfi=None):
         if "\n" in text:
             continue
         s = text.strip()
-        indent = re.match(r"^(\s*)", text).group(1)
+        if not s or (s[0] not in ("r", "f", ";", "[")):
+            continue
         cur_path = block_paths[i]
 
         # Skip lines directly inside a `switch` body (all cases share one block scope)
         if cur_path and cur_path[-1] in switch_blocks:
             continue
 
-        # Case A: `for (rI = init; cond; upd)` -> `for (let rI = init; cond; upd)`
-        m_for = re.match(r"^for\s*\((r\d+)\s*=\s*([^;]+);([^;]+);([^)]+)\)$", s)
-        if m_for and i + 1 < n and visible[i + 1].decompiled.strip() == "{":
-            reg, init_expr, cond_expr, upd_expr = m_for.groups()
-            if reg in declared or reg == rest_param:
-                continue
-            close_idx = _find_matching_brace(visible, i + 1)
-            if close_idx is None:
-                continue
-            uses = reg_uses.get(reg, [])
-            if (
-                uses
-                and uses[0] == i
-                and all(i <= u <= close_idx for u in uses)
-                and not re.search(rf"\b{re.escape(reg)}\b", init_expr)
-            ):
-                line.decompiled = f"{indent}for (let {reg} = {init_expr};{cond_expr};{upd_expr})"
-                declared.add(reg)
-            continue
+        indent = text[:len(text) - len(text.lstrip())]
 
-        # Case B: `for (rX of iter)` / `for (rX in obj)` -> `for (const/let rX of/in ...)`
-        m_for_io = re.match(r"^for\s*\((r\d+)\s+(of|in)\s+(.+)\)$", s)
-        if m_for_io and i + 1 < n and visible[i + 1].decompiled.strip() == "{":
-            reg, kw, target_expr = m_for_io.groups()
-            if reg in declared or reg == rest_param:
+        # Case A: `for (rI = init; cond; upd)` -> `for (let rI = init; cond; upd)`
+        if s.startswith("for"):
+            m_for = _DECL_FOR_RE.match(s)
+            if m_for and i + 1 < n and visible[i + 1].decompiled.strip() == "{":
+                reg, init_expr, cond_expr, upd_expr = m_for.groups()
+                if reg in declared or reg == rest_param:
+                    continue
+                close_idx = _find_matching_brace(visible, i + 1)
+                if close_idx is None:
+                    continue
+                uses = reg_uses.get(reg, ())
+                if (
+                    uses
+                    and uses[0] == i
+                    and all(i <= u <= close_idx for u in uses)
+                    and not (reg in init_expr and re.search(rf"\b{re.escape(reg)}\b", init_expr))
+                ):
+                    line.decompiled = f"{indent}for (let {reg} = {init_expr};{cond_expr};{upd_expr})"
+                    declared.add(reg)
                 continue
-            close_idx = _find_matching_brace(visible, i + 1)
-            if close_idx is None:
+
+            # Case B: `for (rX of iter)` / `for (rX in obj)` -> `for (const/let rX of/in ...)`
+            m_for_io = _DECL_FOR_IO_RE.match(s)
+            if m_for_io and i + 1 < n and visible[i + 1].decompiled.strip() == "{":
+                reg, kw, target_expr = m_for_io.groups()
+                if reg in declared or reg == rest_param:
+                    continue
+                close_idx = _find_matching_brace(visible, i + 1)
+                if close_idx is None:
+                    continue
+                uses = reg_uses.get(reg, ())
+                if (
+                    uses
+                    and uses[0] == i
+                    and all(i <= u <= close_idx for u in uses)
+                    and not (reg in target_expr and re.search(rf"\b{re.escape(reg)}\b", target_expr))
+                ):
+                    mutated = any(_is_reg_written_in_line(reg, visible[u].decompiled) for u in uses if u > i)
+                    decl_kw = "let" if mutated else "const"
+                    line.decompiled = f"{indent}for ({decl_kw} {reg} {kw} {target_expr})"
+                    declared.add(reg)
                 continue
-            uses = reg_uses.get(reg, [])
-            if (
-                uses
-                and uses[0] == i
-                and all(i <= u <= close_idx for u in uses)
-                and not re.search(rf"\b{re.escape(reg)}\b", target_expr)
-            ):
-                mutated = any(_is_reg_written_in_line(reg, visible[u].decompiled) for u in uses if u > i)
-                decl_kw = "let" if mutated else "const"
-                line.decompiled = f"{indent}for ({decl_kw} {reg} {kw} {target_expr})"
-                declared.add(reg)
             continue
 
         # Case C: Destructuring `;[rA, rB = def, ...] = rhs` -> `const/let [rA, rB = def, ...] = rhs`
-        m_destr = re.match(r"^;?\[([^\]]+)\]\s*=\s*(.+)$", s)
-        if m_destr:
-            targets_str, rhs = m_destr.groups()
-            parts = [p.strip() for p in targets_str.split(",")]
-            regs_in_destr = []
-            all_ok = True
-            for p in parts:
-                m_t = re.match(r"^(r\d+)(?:\s*=\s*.+)?$", p)
-                if not m_t:
-                    all_ok = False
-                    break
-                r_t = m_t.group(1)
-                if r_t in declared or r_t == rest_param or r_t in regs_in_destr:
-                    all_ok = False
-                    break
-                uses = reg_uses.get(r_t, [])
-                if (
-                    not uses
-                    or uses[0] != i
-                    or re.search(rf"\b{re.escape(r_t)}\b", rhs)
-                    or not all(block_paths[u][:len(cur_path)] == cur_path for u in uses)
-                ):
-                    all_ok = False
-                    break
-                regs_in_destr.append(r_t)
-            if all_ok and regs_in_destr:
-                any_mutated = any(
-                    _is_reg_written_in_line(r_t, visible[u].decompiled)
-                    for r_t in regs_in_destr
-                    for u in reg_uses[r_t]
-                    if u > i
-                )
-                decl_kw = "let" if any_mutated else "const"
-                line.decompiled = f"{indent}{decl_kw} [{targets_str}] = {rhs}"
-                declared.update(regs_in_destr)
+        if s[0] in (";", "["):
+            m_destr = _DECL_DESTR_RE.match(s)
+            if m_destr:
+                targets_str, rhs = m_destr.groups()
+                parts = [p.strip() for p in targets_str.split(",")]
+                regs_in_destr = []
+                all_ok = True
+                cur_len = len(cur_path)
+                for p in parts:
+                    m_t = _DECL_DESTR_PART_RE.match(p)
+                    if not m_t:
+                        all_ok = False
+                        break
+                    r_t = m_t.group(1)
+                    if r_t in declared or r_t == rest_param or r_t in regs_in_destr:
+                        all_ok = False
+                        break
+                    uses = reg_uses.get(r_t, ())
+                    if (
+                        not uses
+                        or uses[0] != i
+                        or (r_t in rhs and re.search(rf"\b{re.escape(r_t)}\b", rhs))
+                        or not all(block_paths[u][:cur_len] == cur_path for u in uses)
+                    ):
+                        all_ok = False
+                        break
+                    regs_in_destr.append(r_t)
+                if all_ok and regs_in_destr:
+                    any_mutated = any(
+                        _is_reg_written_in_line(r_t, visible[u].decompiled)
+                        for r_t in regs_in_destr
+                        for u in reg_uses[r_t]
+                        if u > i
+                    )
+                    decl_kw = "let" if any_mutated else "const"
+                    line.decompiled = f"{indent}{decl_kw} [{targets_str}] = {rhs}"
+                    declared.update(regs_in_destr)
             continue
 
         # Case D: Simple assignment `rK = rhs` -> `const/let rK = rhs`
-        m_as = re.match(r"^(r\d+)\s*=\s*(.+)$", s)
+        if "=" not in s:
+            continue
+        m_as = _DECL_ASSIGN_RE.match(s)
         if m_as:
             reg, rhs = m_as.groups()
             if reg in declared or reg == rest_param:
                 continue
             # Never declare chained assignments (`r1 = r2 = ...` or `r1 = class ...`)
-            if re.match(r"^(?:ACCU|r\d+|func_)\s*=", rhs):
+            if "=" in rhs and _DECL_CHAIN_RE.match(rhs):
                 continue
-            uses = reg_uses.get(reg, [])
+            uses = reg_uses.get(reg, ())
+            cur_len = len(cur_path)
             if (
                 uses
                 and uses[0] == i
-                and not re.search(rf"\b{re.escape(reg)}\b", rhs)
-                and all(block_paths[u][:len(cur_path)] == cur_path for u in uses)
+                and not (reg in rhs and re.search(rf"\b{re.escape(reg)}\b", rhs))
+                and all(block_paths[u][:cur_len] == cur_path for u in uses)
             ):
                 mutated = any(_is_reg_written_in_line(reg, visible[u].decompiled) for u in uses if u > i)
                 decl_kw = "let" if mutated else "const"

@@ -47,7 +47,13 @@ def _print_assignments(scope_assignments):
         (x,y) = key
         print(f"Scope[{x}][{y}] = {scope_assignments[key]}")
 
-def _replace_global_scope2_func(all_functions, verbosity) -> int:
+_SCOPE_ASSIGN_RE = re.compile(r'Scope\[(\d+)\]\[(\d+)\] = (.+)$')
+_SCOPE_VALUE_RE = re.compile(r'([\w#$]+|\"[\w#$]+\")$')
+_SCOPE_EXCLUSION_RE = re.compile(r'(ACCU|r\d+|a\d+|this|arguments)$')
+_SCOPE_REF_RE = re.compile(r'Scope\[(\d+)\]\[(\d+)\](?![\[])')
+
+
+def _replace_global_scope2_func(scope_lines, verbosity) -> int:
     """
     Collect 2 dimensional Scope definitions, i.e. `Scope[x][y] = value`
     Replace their occurrences in the code with the literal value.
@@ -56,74 +62,92 @@ def _replace_global_scope2_func(all_functions, verbosity) -> int:
 
     def _replace_value(match):
         key = (match.group(1), match.group(2))
-        cnt = scope_counts.get(key, 0)
-        val = scope_assignments.get(key)
-        if cnt == 1 and val is not None:
+        val = replaceable.get(key)
+        if val is not None:
             return val
         return match.group(0)
 
     scope_assignments = {}
     scope_counts = defaultdict(int)
-    
-    # Regex pattern to match ANY Scope[num][num] = <expr> assignment (including
-    # expressions with spaces like `(Scope[40][15] + 1)` so mutable closure vars
-    # are never misclassified as single-assignment constants).
-    pattern = re.compile(r'Scope\[(\d+)\]\[(\d+)\] = (.+)$')
-    value_pattern = re.compile(r'([\w#$]+|\"[\w#$]+\")$')
-    exclusion_pattern = re.compile(r'(ACCU|r\d+|a\d+|this|arguments)$')
 
     # First pass: Find all unique Scope assignments
-    for func in all_functions.values():
-        for line_obj in func.code:
-            line = line_obj.decompiled.strip()
-            match = pattern.match(line)
-            if match:
-                key = (match.group(1), match.group(2))
-                value = match.group(3)
-                if value in ("null", "undefined"):
-                    line_obj.visible = False
-                    continue
-                
-                if key in scope_assignments or not value_pattern.match(value) or exclusion_pattern.match(value):
-                    # If the same Scope is assigned more than once, or the value is not eligible, mark it as invalid
-                    scope_assignments[key] = None
-                else:
-                    scope_assignments[key] = value
-                scope_counts[key] += 1
+    for line_obj in scope_lines:
+        raw = line_obj.decompiled
+        if "Scope[" not in raw or " = " not in raw:
+            continue
+        line = raw.strip()
+        match = _SCOPE_ASSIGN_RE.match(line)
+        if match:
+            key = (match.group(1), match.group(2))
+            value = match.group(3)
+            if value in ("null", "undefined"):
+                line_obj.visible = False
+                continue
+
+            if key in scope_assignments or not _SCOPE_VALUE_RE.match(value) or _SCOPE_EXCLUSION_RE.match(value):
+                # If the same Scope is assigned more than once, or the value is not eligible, mark it as invalid
+                scope_assignments[key] = None
+            else:
+                scope_assignments[key] = value
+            scope_counts[key] += 1
     if verbosity > 1:
         _print_assignments(scope_assignments)
 
-    pattern2 = re.compile(r'Scope\[(\d+)\]\[(\d+)\](?![\[])')  #  Scope[num][num] but not: Scope[num][num][num]
+    replaceable = {
+        k: v for k, v in scope_assignments.items()
+        if v is not None and scope_counts[k] == 1
+    }
+    if not replaceable:
+        return 0
+
     replaced_count = 0
     # Second pass: Replace Scope[num][num] with value if it's set only once
-    for func in all_functions.values():
-        for line_obj in func.code:
-            line = line_obj.decompiled
+    for line_obj in scope_lines:
+        line = line_obj.decompiled
+        if "Scope[" not in line:
+            continue
 
-            # Split into left-hand and right-hand side of assignment
+        # Split into left-hand and right-hand side of assignment
+        if "=" in line:
             idx = find_assignment_op(line)
-            if idx is not None:
-                lhs = line[:idx]
-                rhs = line[idx + 1:]
+        else:
+            idx = None
 
-                # Only replace Scope[x][y] if it appears **not** in LHS
-                new_rhs = pattern2.sub(_replace_value, rhs)
-                new_line = lhs + '=' + new_rhs
-            else:
-                # No assignment; apply replacements freely
-                new_line = pattern2.sub(_replace_value, line)
+        if idx is not None:
+            rhs = line[idx + 1:]
+            if "Scope[" not in rhs:
+                continue
+            lhs = line[:idx]
+            # Only replace Scope[x][y] if it appears **not** in LHS
+            new_rhs = _SCOPE_REF_RE.sub(_replace_value, rhs)
+            if new_rhs == rhs:
+                continue
+            new_line = lhs + '=' + new_rhs
+        else:
+            # No assignment; apply replacements freely
+            new_line = _SCOPE_REF_RE.sub(_replace_value, line)
+            if new_line == line:
+                continue
 
-            if new_line != line:
-                replaced_count += 1
-                if verbosity > 0:
-                    print(f"[G] Replaced:\n\t{line}\n\t{new_line}")
-            line_obj.decompiled = new_line
+        replaced_count += 1
+        if verbosity > 0:
+            print(f"[G] Replaced:\n\t{line}\n\t{new_line}")
+        line_obj.decompiled = new_line
     return replaced_count
 
 def replace_global_scope(all_functions, verbosity) -> int:
+    # Pre-collect only lines referencing `Scope[` so fixpoint passes skip 95%+ of lines.
+    scope_lines = [
+        line_obj
+        for func in all_functions.values()
+        for line_obj in func.code
+        if line_obj.decompiled and "Scope[" in line_obj.decompiled
+    ]
+    if not scope_lines:
+        return 0
     total_repl = 0
     while True:
-        repl_cnt = _replace_global_scope2_func(all_functions, verbosity)
+        repl_cnt = _replace_global_scope2_func(scope_lines, verbosity)
         if not repl_cnt:
             break
         total_repl += repl_cnt

@@ -15,12 +15,14 @@ class ContextStack:
         self.last_context_id = 0
         self.context_stack = {}
         self.function_name_context = {}
+        self.addr_context = {}
         self.context_var_names = {}
 
     def reset(self):
         self.last_context_id = 0
         self.context_stack = {}
         self.function_name_context = {}
+        self.addr_context = {}
         self.context_var_names = {}
 
     def set_context_var_names(self, context_id: int, names: list):
@@ -67,29 +69,49 @@ class ContextStack:
             context = self.context_stack.get(context, 0)
         return context
 
+    @staticmethod
+    def _addr_suffix(name):
+        if not name:
+            return None
+        idx = name.rfind("_0x")
+        if idx != -1:
+            return name[idx + 3:].lower()
+        low = name.lower()
+        if low.startswith("0x"):
+            return low[2:]
+        return None
+
     def add_function_context(self, fn, current):
         self.function_name_context[fn] = current
+        addr = self._addr_suffix(fn)
+        if addr:
+            self.addr_context[addr] = current
 
     def get_func_context(self, name, declarer):
-        if name in self.function_name_context:
-            return self.function_name_context.get(name)
+        ctx = self.function_name_context.get(name)
+        if ctx is not None:
+            return ctx
 
         if not self.function_name_context:
-            self.function_name_context[name] = 0
+            self.add_function_context(name, 0)
             return 0
 
-        # Check by address / suffix matching
-        name_clean = name.lower().removeprefix("0x")
-        for k, v in self.function_name_context.items():
-            if k and (k == name or k.endswith(name_clean) or name.endswith(k.lower().removeprefix("0x"))):
-                return v
+        # O(1) lookup by trailing hex address suffix (e.g. `func_foo_0x1160...`)
+        addr = self._addr_suffix(name)
+        if addr:
+            ctx = self.addr_context.get(addr)
+            if ctx is not None:
+                self.function_name_context[name] = ctx
+                return ctx
 
-        if declarer and declarer in self.function_name_context:
-            self.add_function_context(name, self.function_name_context.get(declarer))
-            return self.function_name_context.get(declarer)
+        if declarer:
+            dctx = self.function_name_context.get(declarer)
+            if dctx is not None:
+                self.add_function_context(name, dctx)
+                return dctx
 
         # Non-fatal default to 0
-        self.function_name_context[name] = 0
+        self.add_function_context(name, 0)
         return 0
 
 
