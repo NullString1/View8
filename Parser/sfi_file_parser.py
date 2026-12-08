@@ -452,6 +452,7 @@ def _parse_single(source: str, first_sfi: bool = True, reconcile: bool = True) -
 def parse_file(file: str = "test.txt", jobs: Optional[int] = None) -> Dict[str, SharedFunctionInfo]:
     global all_functions, _PAR_RAW_TEXT, _PAR_PARSE_RANGES
     import sys
+    import threading
 
     if jobs is None or jobs == 0:
         jobs = min(os.cpu_count() or 1, 12)
@@ -462,6 +463,7 @@ def parse_file(file: str = "test.txt", jobs: Optional[int] = None) -> Dict[str, 
     if (
         jobs > 1
         and sys.platform != "win32"
+        and threading.active_count() == 1
         and isinstance(file, str)
         and "\n" not in file
         and os.path.isfile(file)

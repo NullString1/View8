@@ -193,6 +193,7 @@ def _worker_decompile_bucket(args):
 
 def decompile(all_functions, jobs=None, keep_raw=False):
     import sys
+    import threading
     from Simplify.function_context_stack import function_context_stack
     from Translate.jump_blocks import CodeLine
     global _PAR_FUNCS, _PAR_GV, _PAR_WRITERS
@@ -209,6 +210,7 @@ def decompile(all_functions, jobs=None, keep_raw=False):
         jobs > 1
         and not keep_raw
         and sys.platform != "win32"
+        and threading.active_count() == 1
         and len(ordered) >= 200
     )
 
